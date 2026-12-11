@@ -213,6 +213,7 @@ struct GEMMProblem : public CommonProblem {
     bool hasGroupSumsB = false;
     bool bdpasEnabled = false;                             // bdpas enabled for problem.
     bool cMXScale = false;
+    bool quantKAligned = false;                            // If true, full K is a multiple of aqGroupK and bqGroupK.
 #ifdef GEMMSTONE_STANDALONE
     struct MockSettings {
         bool abZeroInc = false;                     // If true, increment A/B pointers by zero.
@@ -394,9 +395,11 @@ struct GEMMProblem : public CommonProblem {
         s.append(A, B, C);
         s.append(AO, BO, CO);
         s.append(A_scale, B_scale, C_scale);
+        s.append(Ag, Bg);
         s.append(checkBeta0);
         s.append(bdpasEnabled);
         s.append(cMXScale);
+        s.append(quantKAligned);
         s.append(aOffset, bOffset);
         s.append(aOffsetAfterScale, bOffsetAfterScale);
         s.append(aoPtrDims, boPtrDims, coPtrDims);

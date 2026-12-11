@@ -201,22 +201,65 @@ bool Generator<hw>::gemmMake2DQuantizationLayouts(bool isA, const GEMMProblem &p
     X_scaleStrategy.accessType  = chooseAccess(XS);
     Xg_strategy.accessType      = chooseAccess(Xg);
 
-    if (xo2D && !(X_offsetLayout = RegisterLayout::tryCreate(hw, Txo, ro,     co,     XO, X_offsetStrategy, remR, remC))) return false;
-    if (xs2D &&  !(X_scaleLayout = RegisterLayout::tryCreate(hw, Txs, rs,     cs,     XS, X_scaleStrategy,  remR, remC))) return false;
-    if (xg2D &&      !(Xg_layout = RegisterLayout::tryCreate(hw, Txg, rNoSLM, cNoSLM, Xg, Xg_strategy,      remR, remC))) return false;
+    // Clamp 1D pointer alignment to the per-thread tile / K-step offset.
+    auto effQAddressing = [&](bool enabled, const MatrixAddressing &Xq, Type Tq, bool late, int kqStep) {
+        if (!enabled) return Xq;
+        bool slmX = !late && (isA ? strategy.slmA : strategy.slmB);
+        int elems = 1;
+        if (isColMajor(Xq.layout) == isA) {
+            int mnTile = slmX ? (isA ? state.ma_slm : state.nb_slm)
+                              : strategy.unroll[isA ? LoopM : LoopN];
+            int grpMN = std::max(1, xqGroupMN);
+            if (mnTile > grpMN && mnTile % grpMN != 0)
+                stub("Quantization tile size must be a multiple of group size");
+            elems = std::max(1, mnTile / grpMN);
+        } else {
+            int grpK = std::max(1, xqGroupK);
+            elems = (problem.quantKAligned && grpK > 1 && strategy.unroll[LoopK] % (kqStep * grpK) == 0)
+                    ? kqStep : (8 / gcd(8, Tq.bits()));
+            if (strategy.kInterleave)
+                elems = gcd(elems, (strategy.kInterleaveChunk % grpK == 0) ? (strategy.kInterleaveChunk / grpK) : 1);
+            int kxSlm = isA ? state.ka_slm : state.kb_slm;
+            if (slmX && kxSlm < strategy.unrollKSLM && grpK < strategy.unrollKSLM)
+                elems = gcd(elems, (kxSlm % grpK == 0) ? (kxSlm / grpK) : 1);
+        }
+        int bits = elems * Tq.bits();
+        if (bits % 8 != 0) stub("Sub-byte quantization parameter step must be byte-aligned");
+        auto out = Xq;
+        out.setAlignment(gcd<int>(out.alignment, bits / 8));
+        return out;
+    };
+
+    int koStride = lateOffset ? (isA ? state.kaqLate : state.kbqLate) : (isA ? state.kaqStride : state.kbqStride);
+    int ksStride = lateScale  ? (isA ? state.kaqLate : state.kbqLate) : (isA ? state.kaqStride : state.kbqStride);
+    int kgStride = isA ? state.kaqLate : state.kbqLate;
+    auto effXO = effQAddressing(xo2D, XO, Txo, lateOffset, koStride);
+    auto effXS = effQAddressing(xs2D, XS, Txs, lateScale,  ksStride);
+    auto effXg = effQAddressing(xg2D, Xg, Txg, true,       kgStride);
+
+    if (xo2D && !(X_offsetLayout = RegisterLayout::tryCreate(hw, Txo, ro,     co,     effXO, X_offsetStrategy, remR, remC))) return false;
+    if (xs2D &&  !(X_scaleLayout = RegisterLayout::tryCreate(hw, Txs, rs,     cs,     effXS, X_scaleStrategy,  remR, remC))) return false;
+    if (xg2D &&      !(Xg_layout = RegisterLayout::tryCreate(hw, Txg, rNoSLM, cNoSLM, effXg, Xg_strategy,      remR, remC))) return false;
 
     if (strategy.pfaux && (isA ? strategy.prefetchA : strategy.prefetchB)) {
         auto &Xp_offsetLayout = isA ? state.Ap_offsetLayout : state.Bp_offsetLayout;
         auto &Xp_scaleLayout  = isA ? state.Ap_scaleLayout  : state.Bp_scaleLayout;
         auto &Xgp_layout      = isA ? state.Agp_layout      : state.Bgp_layout;
-        int pfChunk = isA ? strategy.ka_prefetch : strategy.kb_prefetch;
+        int pfChunk  = isA ? strategy.ka_prefetch : strategy.kb_prefetch;
+        int pfStride = isA ? strategy.ka_pfStride : strategy.kb_pfStride;
 
         int xqPfGroups = 1;
+        int xqPfStrideGroups = 1;
         if (isA ? problem.quantized2DA() : problem.quantized2DB()) {
             if (xqGroupK <= 0 || pfChunk % xqGroupK != 0)
                 stub("aux prefetch requires ka_prefetch/kb_prefetch to be a multiple of aqGroupK/bqGroupK (see GEMMStrategy::preflight)");
             xqPfGroups = pfChunk / xqGroupK;
+            xqPfStrideGroups = (pfStride > 0 && pfStride % xqGroupK == 0) ? (pfStride / xqGroupK) : 1;
         }
+
+        auto effXPO = effQAddressing(xo2D, XO, Txo, lateOffset, xqPfStrideGroups);
+        auto effXPS = effQAddressing(xs2D, XS, Txs, lateScale,  xqPfStrideGroups);
+        auto effXPg = effQAddressing(xg2D, Xg, Txg, true,       xqPfStrideGroups);
 
         int rPFo = isA ? rNoSLM : xqPfGroups;
         int cPFo = isA ? xqPfGroups : cNoSLM;
@@ -225,9 +268,9 @@ bool Generator<hw>::gemmMake2DQuantizationLayouts(bool isA, const GEMMProblem &p
         int rPFg = isA ? rNoSLM : xqPfGroups;
         int cPFg = isA ? xqPfGroups : cNoSLM;
 
-        if (xo2D && !(Xp_offsetLayout = RegisterLayout::tryCreate(hw, Txo, rPFo, cPFo, XO, X_offsetStrategy, remR, remC))) return false;
-        if (xs2D && !(Xp_scaleLayout  = RegisterLayout::tryCreate(hw, Txs, rPFs, cPFs, XS, X_scaleStrategy,  remR, remC))) return false;
-        if (xg2D && !(Xgp_layout      = RegisterLayout::tryCreate(hw, Txg, rPFg, cPFg, Xg, Xg_strategy,      remR, remC))) return false;
+        if (xo2D && !(Xp_offsetLayout = RegisterLayout::tryCreate(hw, Txo, rPFo, cPFo, effXPO, X_offsetStrategy, remR, remC))) return false;
+        if (xs2D && !(Xp_scaleLayout  = RegisterLayout::tryCreate(hw, Txs, rPFs, cPFs, effXPS, X_scaleStrategy,  remR, remC))) return false;
+        if (xg2D && !(Xgp_layout      = RegisterLayout::tryCreate(hw, Txg, rPFg, cPFg, effXPg, Xg_strategy,      remR, remC))) return false;
     }
 
     // Adjust masks for m/n grouping.

@@ -808,10 +808,33 @@ status_t pd_t::init_GEMMProblem(
     if (!problem.bScale2D()) problem.B_scale.layout = MatrixLayout::T;
     if (b_quant.gs_ndims < 2) problem.Bg.layout = MatrixLayout::T;
 
+    // Quantization descriptors are always initialized as abx, so their final
+    // dimension defines their natural alignment; clamp down to the largest
+    // load boundary quantization tensors can use (block -> scattered).
+    auto hw = getCore(problem.product.family);
+    int max_qalign = (hw >= ngen::HW::XeHPC)                     ? 8
+            : utils::one_of(hw, ngen::HW::XeHP, ngen::HW::XeHPG) ? 32
+                                                                 : 16;
+    auto quant_align = [&](const memory_desc_t &qmd, Type Tq, bool is_2d) {
+        if (!is_2d || qmd.ndims < 1 || qmd.dims[qmd.ndims - 1] <= 0)
+            return Tq.paddedSize();
+        auto bytes = types::elements_to_bytes(
+                qmd.data_type, qmd.dims[qmd.ndims - 1]);
+        return int(std::min<size_t>(utils::max_pow2_div(bytes), max_qalign));
+    };
+    const auto &ao_md = swap_ab_ ? b_zp_md_ : a_zp_md_;
+    const auto &bo_md = swap_ab_ ? a_zp_md_ : b_zp_md_;
+    const auto &as_md = swap_ab_ ? b_scale_md_ : a_scale_md_;
+    const auto &bs_md = swap_ab_ ? a_scale_md_ : b_scale_md_;
+    const auto &ag_md = swap_ab_ ? b_gs_md_ : a_gs_md_;
+    const auto &bg_md = swap_ab_ ? a_gs_md_ : b_gs_md_;
+
     if (a_quant.zp_type != data_type::undef)
-        problem.AO.setAlignment(int(types::data_type_size(a_quant.zp_type)));
+        problem.AO.setAlignment(
+                quant_align(ao_md, problem.Tao, problem.aOffset2D()));
     if (b_quant.zp_type != data_type::undef)
-        problem.BO.setAlignment(int(types::data_type_size(b_quant.zp_type)));
+        problem.BO.setAlignment(
+                quant_align(bo_md, problem.Tbo, problem.bOffset2D()));
     problem.aqGroupK = a_quant.group_k;
     problem.bqGroupK = b_quant.group_k;
     problem.aqGroupM = a_quant.group_m;
@@ -819,12 +842,12 @@ status_t pd_t::init_GEMMProblem(
     if (a_quant.scales_type != data_type::undef) {
         problem.Ta_scale = convert_dnnl_to_kernel_type(a_quant.scales_type);
         problem.A_scale.setAlignment(
-                int(types::data_type_size(a_quant.scales_type)));
+                quant_align(as_md, problem.Ta_scale, problem.aScale2D()));
     }
     if (b_quant.scales_type != data_type::undef) {
         problem.Tb_scale = convert_dnnl_to_kernel_type(b_quant.scales_type);
         problem.B_scale.setAlignment(
-                int(types::data_type_size(b_quant.scales_type)));
+                quant_align(bs_md, problem.Tb_scale, problem.bScale2D()));
     }
 
     if (c_quant.scales_type != data_type::undef) {
@@ -902,7 +925,7 @@ status_t pd_t::init_GEMMProblem(
                 ? data_type::s32
                 : a_quant.gs_type;
         problem.Tag = convert_dnnl_to_kernel_type(gs_dt);
-        problem.Ag.setAlignment(problem.Tag.paddedSize());
+        problem.Ag.setAlignment(quant_align(ag_md, problem.Tag, true));
         if (problem.bqGroupK == 0) problem.bqGroupK = problem.aqGroupK;
         if (problem.aqGroupK == 0) problem.aqGroupK = problem.bqGroupK;
     }
@@ -912,7 +935,7 @@ status_t pd_t::init_GEMMProblem(
                 ? data_type::s32
                 : b_quant.gs_type;
         problem.Tbg = convert_dnnl_to_kernel_type(gs_dt);
-        problem.Bg.setAlignment(problem.Tbg.paddedSize());
+        problem.Bg.setAlignment(quant_align(bg_md, problem.Tbg, true));
         if (problem.aqGroupK == 0) problem.aqGroupK = problem.bqGroupK;
         if (problem.bqGroupK == 0) problem.bqGroupK = problem.aqGroupK;
     }
@@ -933,6 +956,10 @@ status_t pd_t::init_GEMMProblem(
         problem.Ag.transpose();
         problem.Bg.transpose();
     }
+
+    problem.quantKAligned = (k > 0)
+            && (problem.aqGroupK <= 1 || k % problem.aqGroupK == 0)
+            && (problem.bqGroupK <= 1 || k % problem.bqGroupK == 0);
 
     // A zero K stride needs the quantization rows laid out along M (A) or N (B).
     VDISPATCH_GEMM(
