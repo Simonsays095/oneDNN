@@ -79,7 +79,8 @@ std::string GEMMProblem::toString() const
         case BatchMode::Variable:   ss << "batchnv "; break;
     }
 
-    auto appendQString = [&](char matrix, Type T, int ptrDims, int xqGroupR, int xqGroupC, bool precalc = false) {
+    auto appendQString = [&](char matrix, Type T, int ptrDims, int xqGroupR, int xqGroupC, bool precalc = false,
+                             MatrixLayout layout = MatrixLayout::N) {
         ss << matrix;
         if (ptrDims < -1 || ptrDims > 2) return;
         ss << "[";
@@ -90,6 +91,8 @@ std::string GEMMProblem::toString() const
             ss << std::max(xqGroupR, 1) << 'x' << std::max(xqGroupC, 1);
         ss << ',';
         append(ss, T);
+        if (ptrDims == 2 && layout == MatrixLayout::T)
+            ss << ",T";
         ss << ']';
     };
 
@@ -98,16 +101,16 @@ std::string GEMMProblem::toString() const
     bool offsetc = (cOffset == COffset::Post);
     if (offseta || offsetb || offsetc) {
         ss << "offset";
-        if (offseta) appendQString('a', Tao, aoPtrDims, aqGroupM, aqGroupK, (aOffset == ABOffset::Load));
-        if (offsetb) appendQString('b', Tbo, boPtrDims, bqGroupK, bqGroupN, (bOffset == ABOffset::Load));
+        if (offseta) appendQString('a', Tao, aoPtrDims, aqGroupM, aqGroupK, (aOffset == ABOffset::Load), AO.layout);
+        if (offsetb) appendQString('b', Tbo, boPtrDims, bqGroupK, bqGroupN, (bOffset == ABOffset::Load), BO.layout);
         if (offsetc) appendQString('c', Tco, coPtrDims, 0, 0);
         ss << ' ';
     }
 
     if (aScale2D() || bScale2D()) {
         ss << "scale";
-        if (aScale2D()) appendQString('a', Ta_scale, 2, aqGroupM, aqGroupK);
-        if (bScale2D()) appendQString('b', Tb_scale, 2, bqGroupK, bqGroupN);
+        if (aScale2D()) appendQString('a', Ta_scale, 2, aqGroupM, aqGroupK, false, A_scale.layout);
+        if (bScale2D()) appendQString('b', Tb_scale, 2, bqGroupK, bqGroupN, false, B_scale.layout);
         ss << ' ';
     }
 

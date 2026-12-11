@@ -31,6 +31,7 @@ struct QuantizationModifier {
     int ptrDims = -1;
     std::array<int, 2> groupSize = {1, 1};
     gemmstone::Type T = gemmstone::Type::invalid;
+    gemmstone::MatrixLayout layout = gemmstone::MatrixLayout::N;
 
     bool grouped() const { return enabled && ptrDims == 2; }
 };
@@ -120,6 +121,11 @@ struct KernelModifiers {
                             if (!*cp) throw invalid();
                             cp = gemmstone::parsePrecision(cp, value.T);
                             if (value.T == gemmstone::Type::invalid) throw invalid();
+                            if (value.ptrDims == 2 && *cp == ',') {
+                                ++cp;
+                                if (*cp != 'N' && *cp != 'T') throw invalid();
+                                value.layout = gemmstone::charLayout(*cp++);
+                            }
                         }
                         if (*cp != ']') throw invalid();
                         ++cp;

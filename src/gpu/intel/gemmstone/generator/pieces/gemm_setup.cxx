@@ -1842,18 +1842,18 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
             && assignMasks(state.A_scaleLayout,  LoopM,    LoopK,    AS_masks, strategy, state)
             && assignMasks(state.Ag_layout,      LoopM,    LoopK,       masks, strategy, state)
             && assignMasks(state.Ap_layout,      LoopM,    LoopK,    A_cmasks, strategy, state)
-            && assignMasks(state.Ap_offsetLayout,LoopM,    LoopK,    A_cmasks, strategy, state)
-            && assignMasks(state.Ap_scaleLayout, LoopM,    LoopK,    A_cmasks, strategy, state)
-            && assignMasks(state.Agp_layout,     LoopM,    LoopK,    A_cmasks, strategy, state)
+            && assignMasks(state.Ap_offsetLayout,LoopM,    LoopK,    AO_masks, strategy, state)
+            && assignMasks(state.Ap_scaleLayout, LoopM,    LoopK,    AS_masks, strategy, state)
+            && assignMasks(state.Agp_layout,     LoopM,    LoopK,       masks, strategy, state)
             && assignMasks(state.Ai_layout,      LoopM,    LoopNone, A_cmasks, strategy, state)
             && assignMasks(state.B_layout,       LoopK,    LoopN,       masks, strategy, state)
             && assignMasks(state.B_offsetLayout, LoopK,    LoopN,    BO_masks, strategy, state)
             && assignMasks(state.B_scaleLayout,  LoopK,    LoopN,    BS_masks, strategy, state)
             && assignMasks(state.Bg_layout,      LoopK,    LoopN,       masks, strategy, state)
             && assignMasks(state.Bp_layout,      LoopK,    LoopN,    B_cmasks, strategy, state)
-            && assignMasks(state.Bp_offsetLayout,LoopK,    LoopN,    B_cmasks, strategy, state)
-            && assignMasks(state.Bp_scaleLayout, LoopK,    LoopN,    B_cmasks, strategy, state)
-            && assignMasks(state.Bgp_layout,     LoopK,    LoopN,    B_cmasks, strategy, state)
+            && assignMasks(state.Bp_offsetLayout,LoopK,    LoopN,    BO_masks, strategy, state)
+            && assignMasks(state.Bp_scaleLayout, LoopK,    LoopN,    BS_masks, strategy, state)
+            && assignMasks(state.Bgp_layout,     LoopK,    LoopN,       masks, strategy, state)
             && assignMasks(state.Bi_layout,      LoopNone, LoopN,    B_cmasks, strategy, state)
         ;
     };
@@ -2566,8 +2566,9 @@ void Generator<hw>::gemmCalcQuantizationIncrements(const GEMMProblem &problem, c
     bool ag2D = problem.needsAGroupSums();
     bool bg2D = problem.needsBGroupSums();
 
-    auto calcInterleavedQIncrement = [&](bool isA, SubregisterPair &base, LDIncrements &increments) {
-        auto inc   = isA ? state.kaqStride  : state.kbqStride;
+    auto calcInterleavedQIncrement = [&](bool isA, bool late, SubregisterPair &base, LDIncrements &increments) {
+        auto inc   = isA ? (late ? state.kaqLate : state.kaqStride)
+                         : (late ? state.kbqLate : state.kbqStride);
         auto group = isA ? problem.aqGroupK : problem.bqGroupK;
         if (strategy.kInterleave) {
             int chunk = strategy.kInterleaveChunk;
@@ -2581,17 +2582,17 @@ void Generator<hw>::gemmCalcQuantizationIncrements(const GEMMProblem &problem, c
     };
 
     if (ao2D && problem.AO.layout == MatrixLayout::N)
-        calcInterleavedQIncrement(true,  state.ldao,     state.ldaoIncrements);
+        calcInterleavedQIncrement(true,  bg2D,               state.ldao,     state.ldaoIncrements);
     if (as2D && problem.A_scale.layout == MatrixLayout::N)
-        calcInterleavedQIncrement(true,  state.ldaScale, state.ldasIncrements);
+        calcInterleavedQIncrement(true,  state.lateScale2DA, state.ldaScale, state.ldasIncrements);
     if (ag2D && problem.Ag.layout == MatrixLayout::N)
-        calcInterleavedQIncrement(true,  state.ldag,     state.ldagIncrements);
+        calcInterleavedQIncrement(true,  true,               state.ldag,     state.ldagIncrements);
     if (bo2D && problem.BO.layout == MatrixLayout::T)
-        calcInterleavedQIncrement(false, state.ldbo,     state.ldboIncrements);
+        calcInterleavedQIncrement(false, ag2D,               state.ldbo,     state.ldboIncrements);
     if (bs2D && problem.B_scale.layout == MatrixLayout::T)
-        calcInterleavedQIncrement(false, state.ldbScale, state.ldbsIncrements);
+        calcInterleavedQIncrement(false, state.lateScale2DB, state.ldbScale, state.ldbsIncrements);
     if (bg2D && problem.Bg.layout == MatrixLayout::T)
-        calcInterleavedQIncrement(false, state.ldbg,     state.ldbgIncrements);
+        calcInterleavedQIncrement(false, true,               state.ldbg,     state.ldbgIncrements);
 }
 
 // Free cached multiples of lda/ldb.
@@ -3036,6 +3037,18 @@ void Generator<hw>::gemmInitInterface(GEMMProblem &problem, GEMMStrategy &strate
             state.inputs.offsetC[q] = state.inputs.offsetC[q].d();
     if (problem.usesCOPtr() && strategy.CO.base.getModel() != ModelA64)
         state.inputs.offsetCO = state.inputs.offsetCO.d();
+    if (aOffset && strategy.AO.base.getModel() != ModelA64)
+        state.inputs.offsetAO = state.inputs.offsetAO.d();
+    if (bOffset && strategy.BO.base.getModel() != ModelA64)
+        state.inputs.offsetBO = state.inputs.offsetBO.d();
+    if (problem.aScale2D() && strategy.A_scale.base.getModel() != ModelA64)
+        state.inputs.offsetAScale = state.inputs.offsetAScale.d();
+    if (problem.bScale2D() && strategy.B_scale.base.getModel() != ModelA64)
+        state.inputs.offsetBScale = state.inputs.offsetBScale.d();
+    if (problem.needsSeparateASums() && strategy.Ag.base.getModel() != ModelA64)
+        state.inputs.offsetAg = state.inputs.offsetAg.d();
+    if (problem.needsSeparateBSums() && strategy.Bg.base.getModel() != ModelA64)
+        state.inputs.offsetBg = state.inputs.offsetBg.d();
     for (auto &off: state.inputs.binaryOffsets)
         off = off.d();
 
@@ -3050,6 +3063,12 @@ void Generator<hw>::gemmInitInterface(GEMMProblem &problem, GEMMStrategy &strate
     state.inputs.ldao = state.inputs.ldao.ud();
     state.inputs.ldbo = state.inputs.ldbo.ud();
     state.inputs.ldco = state.inputs.ldco.ud();
+    state.inputs.ldaScale = state.inputs.ldaScale.ud();
+    state.inputs.ldbScale = state.inputs.ldbScale.ud();
+    state.inputs.ldag = state.inputs.ldag.ud();
+    state.inputs.ldbg = state.inputs.ldbg.ud();
+    state.inputs.ldaq = state.inputs.ldaq.ud();
+    state.inputs.ldbq = state.inputs.ldbq.ud();
 
     // Claim registers.
     auto claimIfValid = [&](Subregister s) {

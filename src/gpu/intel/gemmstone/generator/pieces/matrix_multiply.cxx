@@ -755,12 +755,12 @@ void Generator<hw>::outerProductRepackC(int x0, int xr0, int nx, int h, bool rem
             std::array<int, 2> scaleStride = {0, 0};
             int nscale = 0;
             if (scaleA && !doBSum) {
-                // TODO: handle non-repacked case correctly.
-                // TODO: handle M/N grouping < M/N unroll correctly.
                 int hs = (h / problem.aqGroupK) % state.kaqLate;
                 int is = i / problem.aqGroupM;
                 scale[nscale] = state.Ar_scaleLayout.find(is, hs, state.Ar_scaleRegs, &nes[nscale]);
-                scaleStride[nscale] = globalCM ? 1 : 0;
+                if (globalCM && problem.aqGroupM > 1)
+                    ne = std::min(ne, problem.aqGroupM - (i % problem.aqGroupM));
+                scaleStride[nscale] = (globalCM && problem.aqGroupM <= 1) ? 1 : 0;
                 if (nes[nscale] < ne) scaleStride[nscale] = 0;
                 nscale++;
             }
@@ -768,7 +768,9 @@ void Generator<hw>::outerProductRepackC(int x0, int xr0, int nx, int h, bool rem
                 int hs = (h / problem.bqGroupK) % state.kbqLate;
                 int js = j / problem.bqGroupN;
                 scale[nscale] = state.Br_scaleLayout.find(hs, js, state.Br_scaleRegs, &nes[nscale]);
-                scaleStride[nscale] = globalCM ? 0 : 1;
+                if (!globalCM && problem.bqGroupN > 1)
+                    ne = std::min(ne, problem.bqGroupN - (j % problem.bqGroupN));
+                scaleStride[nscale] = (!globalCM && problem.bqGroupN <= 1) ? 1 : 0;
                 if (nes[nscale] < ne) scaleStride[nscale] = 0;
                 nscale++;
             }

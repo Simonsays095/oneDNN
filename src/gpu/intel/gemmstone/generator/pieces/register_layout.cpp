@@ -135,9 +135,6 @@ RegisterBlock::RegisterBlock(HW hw_, Type T, int r, int c, const MatrixAddressin
     auto &vrmask = rowMask.variable;
     auto &vcmask = colMask.variable;
 
-    vrmask.rsize = 0;
-    vcmask.rsize = 0;
-
     auto accessType = astrategy.accessType;
 
     switch (accessType) {

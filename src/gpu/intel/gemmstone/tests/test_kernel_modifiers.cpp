@@ -93,6 +93,11 @@ int main() {
     EXPECT(parsed.bScale.grouped() && parsed.bScale.precalc);
     EXPECT((parsed.bScale.groupSize == std::array<int, 2> {64, 2}));
     EXPECT(parsed.bScale.T == gemmstone::Type::f32);
+    EXPECT(parsed.bScale.layout == gemmstone::MatrixLayout::N);
+    EXPECT(parsed.parse("scalea[g1x128,B,T]"));
+    EXPECT(parsed.aScale.grouped() && parsed.aScale.T == gemmstone::Type::bf16
+            && parsed.aScale.layout == gemmstone::MatrixLayout::T);
+    EXPECT(parsed.parse("scalea[p]"));
     EXPECT(parsed.parse("offsetb[g64,O]a[v,H]c[p,S]"));
     EXPECT(parsed.aOffset.enabled && parsed.aOffset.ptrDims == 1);
     EXPECT(parsed.aOffset.T == gemmstone::Type::f16);

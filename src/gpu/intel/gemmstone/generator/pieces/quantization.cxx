@@ -41,7 +41,6 @@ bool Generator<hw>::gemmMake2DQuantizationLayouts(bool isA, const GEMMProblem &p
     bool xg2D = isA ? problem.needsAGroupSums() : problem.needsBGroupSums();
     bool xoTo2D = !xo2D && (isA ? problem.aOffset == ABOffset::Calc && (problem.earlyDequantizeA() || lateOffset)
                                 : problem.bOffset == ABOffset::Calc && (problem.earlyDequantizeB() || lateOffset));
-    bool cColMajor = isRegisterColMajor(problem.Tc_ext, problem.C, strategy.C);
 
     if (!xo2D && !xoTo2D && !xs2D && !xg2D) return true;
 
@@ -55,6 +54,9 @@ bool Generator<hw>::gemmMake2DQuantizationLayouts(bool isA, const GEMMProblem &p
     auto &X_offsetLayout   = isA ? state.A_offsetLayout   : state.B_offsetLayout;
     auto &X_scaleLayout    = isA ? state.A_scaleLayout    : state.B_scaleLayout;
     auto &Xg_layout        = isA ? state.Ag_layout        : state.Bg_layout;
+    auto &Xp_offsetLayout  = isA ? state.Ap_offsetLayout  : state.Bp_offsetLayout;
+    auto &Xp_scaleLayout   = isA ? state.Ap_scaleLayout   : state.Bp_scaleLayout;
+    auto &Xgp_layout       = isA ? state.Agp_layout       : state.Bgp_layout;
     auto &Xr_offsetLayout  = isA ? state.Ar_offsetLayout  : state.Br_offsetLayout;
     auto &Xr_scaleLayout   = isA ? state.Ar_scaleLayout   : state.Br_scaleLayout;
     auto &Xgr_layout       = isA ? state.Agr_layout       : state.Bgr_layout;
@@ -206,9 +208,6 @@ bool Generator<hw>::gemmMake2DQuantizationLayouts(bool isA, const GEMMProblem &p
     if (xg2D &&      !(Xg_layout = RegisterLayout::tryCreate(hw, Txg, rNoSLM, cNoSLM, Xg, Xg_strategy,      remR, remC))) return false;
 
     if (strategy.pfaux && (isA ? strategy.prefetchA : strategy.prefetchB)) {
-        auto &Xp_offsetLayout = isA ? state.Ap_offsetLayout : state.Bp_offsetLayout;
-        auto &Xp_scaleLayout  = isA ? state.Ap_scaleLayout  : state.Bp_scaleLayout;
-        auto &Xgp_layout      = isA ? state.Agp_layout      : state.Bgp_layout;
         int pfChunk = isA ? strategy.ka_prefetch : strategy.kb_prefetch;
 
         int xqPfGroups = 1;
@@ -232,28 +231,23 @@ bool Generator<hw>::gemmMake2DQuantizationLayouts(bool isA, const GEMMProblem &p
 
     // Adjust masks for m/n grouping.
     auto adjustMask = [=](MaskInfo &mask) {
-        if (!mask || xqGroupMN <= 1) return;
+        if (!mask || mask.fixed.isFixed || xqGroupMN <= 1) return;
         if (!is_zero_or_pow2(xqGroupMN)) {
             if (xqGroupMN < wgTileMN) stub();
             return;
         }
-        if (mask.fixed.isFixed) stub();
         // Load remainder index is in ungrouped units, so divide it (rshift) and
-        // rescale the span (rsize) to keep the mask-bit count rsize>>rshift.
+        // rescale the span (rsize) when > 1 group to keep the mask-bit count rsize>>rshift.
         int shift = ilog2(xqGroupMN);
         mask.variable.rshift += shift;
-        // rsize is only 8 bits wide. When xqGroupMN covers (or exceeds) the whole
-        // dimension leave rsize untouched (it's already the degenerate 
-        // single-group value).
-        if (state.useBDPAS && (int(mask.variable.rsize) << shift) <= 0xFF)
+        if (mask.variable.rsize > 1 || state.useBDPAS)
             mask.variable.rsize <<= shift;
     };
 
-    for (auto *Xq_layout: {&X_offsetLayout, &X_scaleLayout, &Xg_layout}) {
-        for (auto &block: *Xq_layout) {
-            adjustMask(block.rowMask);
-            adjustMask(block.colMask);
-        }
+    for (auto *Xq_layout: {&X_offsetLayout, &X_scaleLayout, &Xg_layout,
+                           &Xp_offsetLayout, &Xp_scaleLayout, &Xgp_layout}) {
+        for (auto &block: *Xq_layout)
+            adjustMask(isA ? block.rowMask : block.colMask);
     }
 
     // Quantization parameters will be upconverted to the size of A/B and duplicated to match crosspack.
@@ -298,7 +292,7 @@ bool Generator<hw>::gemmMake2DQuantizationLayouts(bool isA, const GEMMProblem &p
             allowPartialRegs = true;
         }
         mn *= bcast;
-        if (cp > 1 || (cColMajor && (cp != src[0].crosspack)) || Txq != Txq_int || forceRepack || bcast > 1) {
+        if (cp > 1 || (cp != src[0].crosspack) || (src[0].colMajor != wantCM) || Txq != Txq_int || forceRepack || bcast > 1) {
             // Each BDPAS pass reads scales from one half-GRF. When xqGroupK == bdpasBlockK,
             // each group maps to one pass and scales pack naturally as [group0, group1].
             // When xqGroupK > bdpasBlockK, both passes share the same group and scales

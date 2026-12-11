@@ -517,14 +517,14 @@ void createLevel3Problem(GEMMProblem &problem, const Level3KernelArgs &args, con
         problem.Ta_scale = args.modifiers.aScale.T;
         if (problem.Ta_scale == Type::invalid)
             problem.Ta_scale = defaultScaleType(problem.Ta_ext, problem.Tb);
-        problem.A_scale.layout = MatrixLayout::N;
+        problem.A_scale.layout = args.modifiers.aScale.layout;
         problem.A_scale.alignment = problem.Ta_scale.paddedSize();
     }
     if (problem.bScale2D()) {
         problem.Tb_scale = args.modifiers.bScale.T;
         if (problem.Tb_scale == Type::invalid)
             problem.Tb_scale = defaultScaleType(problem.Tb_ext, problem.Ta);
-        problem.B_scale.layout = MatrixLayout::N;
+        problem.B_scale.layout = args.modifiers.bScale.layout;
         problem.B_scale.alignment = problem.Tb_scale.paddedSize();
     }
     if (problem.needsAGroupSums()) {

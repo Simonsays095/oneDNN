@@ -42,9 +42,10 @@ struct MaskInfo {
             uint8_t reverse : 1;  // True to reverse mask.
             uint8_t rshift : 6;   // Power of 2 by which to divide index before forming mask. Fractions are rounded up.
                                   // Note maskRep * bitRep * (rsize >> rshift) = # mask bits.
-            uint8_t rsize;        // Maximum remainder value. (e.g. 16 if we need the last 4 bits of the index).
             uint8_t maskRep;      // # of repetitions of mask pattern.
             uint8_t bitRep;       // # of times each mask bit is repeated.
+            uint8_t _pad;
+            uint32_t rsize;       // Maximum remainder value. (e.g. 16 if we need the last 4 bits of the index).
         } variable;
         struct {
             uint8_t isFixed : 1;  // = true (fixed mask)
@@ -56,7 +57,7 @@ struct MaskInfo {
         uint64_t raw;
     };
 
-    MaskInfo() : fixed{true,0,0,0,0xFFFFFFFFu} {}
+    MaskInfo() : fixed{true, 0, 0, 0, 0xFFFFFFFFu} {}
 
     bool operator!()         const { return fixed.isFixed && fixed.value == 0xFFFFFFFFu; }
     explicit operator bool() const { return !!*this; }
@@ -70,6 +71,7 @@ struct MaskInfo {
         return !(i1 == i2);
     }
 };
+static_assert(sizeof(MaskInfo) == sizeof(uint64_t), "MaskInfo union must fit in uint64_t raw");
 
 // Preferences for remainder handling.
 enum RemainderOptions : uint8_t {
