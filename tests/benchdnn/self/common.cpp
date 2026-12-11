@@ -210,6 +210,19 @@ static int check_attr() {
         SELF_CHECK_EQ(sc_ng.dt, dnnl_f16);
         SELF_CHECK_EQ(sc_ng.groups.empty(), true);
         SELF_CHECK_EQ(sc_ng.qmode, dnnl_quantization_mode_static_sbzp);
+
+        // Transposed format tags with shorthand and explicit qmode slots.
+        SELF_CHECK_EQ(parse_attributes(s, def,
+                              "--attr-scales=src:per_tensor:f16:1x32:ba+"
+                              "wei:per_ocic:f16:32x1:sbzp:ba"),
+                true);
+        SELF_CHECK_EQ(sc.size(), 1);
+        const auto &sc_src = sc[0].get(DNNL_ARG_SRC);
+        SELF_CHECK_EQ(sc_src.qmode, dnnl_quantization_mode_static_sazp);
+        SELF_CHECK_CASE_CPP_STR_EQ(sc_src.tag, "ba");
+        const auto &sc_wei = sc[0].get(DNNL_ARG_WEIGHTS);
+        SELF_CHECK_EQ(sc_wei.qmode, dnnl_quantization_mode_static_sbzp);
+        SELF_CHECK_CASE_CPP_STR_EQ(sc_wei.tag, "ba");
     }
 
     {

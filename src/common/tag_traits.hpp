@@ -55,6 +55,18 @@ inline format_tag_t get_axb_tag(int ndims) {
     }
 }
 
+inline format_tag_t get_aby_tag(int ndims) {
+    switch (ndims) {
+        case 1: return format_tag::a;
+        case 2: return format_tag::ba;
+        case 3: return format_tag::acb;
+        case 4: return format_tag::abdc;
+        case 5: return format_tag::abced;
+        case 6: return format_tag::abcdfe;
+        default: assert(!"unexpected ndims"); return format_tag::undef;
+    }
+}
+
 enum class block_dim_t {
     _,
     _A,

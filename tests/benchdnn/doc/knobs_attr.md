@@ -9,7 +9,7 @@
     --attr-deterministic=BOOL
     --attr-dropout=PROBABILITY[:SEED[:TAG[:OFFSET[:HOST_SCALARS]]]]
     --attr-scales=ARG:MASK_INPUT[:SCALE[:DATA_TYPE]][+...]
-                  ARG:MASK_INPUT[:DATA_TYPE[:GROUPS][:QUANT_MODE]][+...]
+                  ARG:MASK_INPUT[:DATA_TYPE[:GROUPS][:QUANT_MODE][:TAG]][+...]
     --attr-zero-points=ARG:MASK_INPUT[:ZEROPOINT[:DATA_TYPE]][+...]
                        ARG:MASK_INPUT[:DATA_TYPE[:GROUPS][:QUANT_MODE]][+...]
     --attr-precomputed-reductions=ARG:MASK_INPUT:DATA_TYPE:GROUPS[+...]
@@ -164,6 +164,10 @@ factors are used.
   - `dynamic_fp` dynamic mode computed by the primitive as
                  `to_scale_dt(amax(x) / max(dst_dt))`. Applicable only to
                  destination scales.
+
+`TAG` specifies the memory format of the scales buffer (`abx` by default; e.g.,
+`ba`, `acb`, or `aby` for transposed source/weights scales). When `QUANT_MODE`
+uses the default `sazp`, `TAG` may be passed directly after `GROUPS`.
 
 To specify more than one memory argument for this attribute, `+` delimiter is
 used.

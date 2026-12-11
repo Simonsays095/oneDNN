@@ -58,7 +58,8 @@ struct quant_entry_t {
     }
     status_t set(int mask, data_type_t data_type, int group_ndims,
             const dims_t group_dims, bool is_host_scalar = false,
-            quantization_mode_t qmode = quantization_mode::static_sazp) {
+            quantization_mode_t qmode = quantization_mode::static_sazp,
+            format_tag_t format_tag = format_tag::undef) {
         mask_ = mask;
         data_type_ = data_type;
         group_ndims_ = group_ndims;
@@ -67,11 +68,13 @@ struct quant_entry_t {
         }
         is_host_scalar_ = is_host_scalar;
         qmode_ = qmode;
+        format_tag_ = format_tag;
         return status::success;
     }
     status_t set(const quant_entry_t &other) {
         return set(other.mask_, other.data_type_, other.group_ndims_,
-                other.group_dims_, other.is_host_scalar(), other.qmode_);
+                other.group_dims_, other.is_host_scalar(), other.qmode_,
+                other.format_tag_);
     }
 
     quant_entry_t &operator=(const quant_entry_t &rhs) {
@@ -88,9 +91,13 @@ struct quant_entry_t {
     bool has_default_qmode() const {
         return qmode_ == default_quant_entry().get_quantization_mode();
     }
+    bool has_default_format() const {
+        return format_tag_ == default_quant_entry().get_format_tag();
+    }
 
     int get_mask() const { return mask_; }
     data_type_t get_data_type() const { return data_type_; }
+    format_tag_t get_format_tag() const { return format_tag_; }
     dim_t get_group(int d) const {
         // If groups were not requested, return `1` for convenience.
         if (group_ndims_ == default_quant_entry().group_ndims_) return 1;
@@ -138,8 +145,11 @@ struct quant_entry_t {
             quant_dims[ndims - 1] /= get_group(1);
         }
 
+        format_tag_t tag = format_tag_ != format_tag::undef
+                ? format_tag_
+                : get_abx_tag(ndims);
         CHECK(memory_desc_init_by_tag(
-                out_md, ndims, quant_dims, data_type_, get_abx_tag(ndims)));
+                out_md, ndims, quant_dims, data_type_, tag));
         return status::success;
     }
 
@@ -159,7 +169,8 @@ struct quant_entry_t {
                         utils::array_cmp(
                                 group_dims_, rhs.group_dims_, group_ndims_))
                 && qmode_ == rhs.qmode_
-                && is_host_scalar_ == rhs.is_host_scalar_;
+                && is_host_scalar_ == rhs.is_host_scalar_
+                && format_tag_ == rhs.format_tag_;
     }
 
     size_t get_hash() const;
@@ -180,6 +191,7 @@ private:
     dims_t group_dims_ {};
     bool is_host_scalar_ = false;
     quantization_mode_t qmode_ = quantization_mode::static_sazp;
+    format_tag_t format_tag_ = format_tag::undef;
 };
 
 std::ostream &operator<<(std::ostream &ss, const quant_entry_t &e);
@@ -201,10 +213,11 @@ struct quant_entries_t {
     }
     status_t set(int arg, int mask, data_type_t data_type, int group_ndims,
             const dims_t group_dims, bool is_host_scalar = false,
-            quantization_mode_t qmode = quantization_mode::static_sazp) {
+            quantization_mode_t qmode = quantization_mode::static_sazp,
+            format_tag_t format_tag = format_tag::undef) {
         if (!check_arg(arg)) return status::invalid_arguments;
         CHECK(entries_[arg].set(mask, data_type, group_ndims, group_dims,
-                is_host_scalar, qmode));
+                is_host_scalar, qmode, format_tag));
         return status::success;
     }
     // Use this interface with `default_quant_entry` when need to remove a
@@ -258,6 +271,16 @@ struct quant_entries_t {
     bool has_default_qmode(const std::vector<int> &supported_args = {}) const {
         auto predicate
                 = [](const quant_entry_t &s) { return s.has_default_qmode(); };
+        return has_default_property(supported_args, predicate);
+    }
+
+    bool has_default_format(int arg) const {
+        return get(arg).has_default_format();
+    }
+
+    bool has_default_format(const std::vector<int> &supported_args = {}) const {
+        auto predicate
+                = [](const quant_entry_t &s) { return s.has_default_format(); };
         return has_default_property(supported_args, predicate);
     }
 

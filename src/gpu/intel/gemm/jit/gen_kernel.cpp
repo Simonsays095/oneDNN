@@ -206,8 +206,28 @@ void gen_desc_t::apply_strategy(std::string str) {
     const Scalar pd_alpha = problem_.alpha, pd_beta = problem_.beta;
     stringstream_t ss(str);
     std::string val;
-    // Skip tokens before `gemm`; the pd sets them.
-    while (ss >> val && val != "gemm") {}
+    // Check scale modifier layouts if present before `gemm`; the pd sets them.
+    while (ss >> val && val != "gemm") {
+        if (val.compare(0, 5, "scale") == 0) {
+            size_t pos = 5;
+            while (pos < val.size()) {
+                char mat = val[pos++];
+                MatrixLayout layout = MatrixLayout::N;
+                if (pos < val.size() && val[pos] == '[') {
+                    auto end = val.find(']', pos);
+                    if (end == std::string::npos)
+                        throw std::runtime_error("invalid scale modifier");
+                    if (end >= pos + 3 && val.compare(end - 2, 2, ",T") == 0)
+                        layout = MatrixLayout::T;
+                    pos = end + 1;
+                }
+                if (mat == 'a' && pd.aScale2D() && layout != pd.A_scale.layout)
+                    throw std::runtime_error("A scale layout mismatch");
+                if (mat == 'b' && pd.bScale2D() && layout != pd.B_scale.layout)
+                    throw std::runtime_error("B scale layout mismatch");
+            }
+        }
+    }
     if (val != "gemm") throw std::runtime_error("expected 'gemm' prefix");
     ss >> val;
     const char *pstr = val.c_str();
@@ -1089,13 +1109,17 @@ void gen_kernel_t::init_interface() {
     if (problem.needsBGroupSums())
         interface_.newArgument(
                 "bg_ptr", ExternalArgumentType::GlobalPtr, bg_access);
-    if (problem.aOffset2D() || problem.aScale2D()
-            || problem.needsAGroupSums()) {
+    if (problem.aOffset2D() || problem.needsAGroupSums()) {
         interface_.newArgument("ldaq", DataType::d);
     }
-    if (problem.bOffset2D() || problem.bScale2D()
-            || problem.needsBGroupSums()) {
+    if (problem.aScale2D()) {
+        interface_.newArgument("lda_scale", DataType::d);
+    }
+    if (problem.bOffset2D() || problem.needsBGroupSums()) {
         interface_.newArgument("ldbq", DataType::d);
+    }
+    if (problem.bScale2D()) {
+        interface_.newArgument("ldb_scale", DataType::d);
     }
 
     if (problem.hasCMXScale()) interface_.newArgument("ldcq", DataType::d);

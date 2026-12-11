@@ -553,6 +553,16 @@ dnnl_status_t DNNL_API dnnl_primitive_attr_set_scales_v3(
         const dnnl_dims_t group_dims, dnnl_data_type_t data_type,
         int is_on_host, dnnl_quantization_mode_t qmode);
 
+/// Sets primitive attributes scaling factors for primitive operations for a
+/// given memory argument, including an optional memory format tag for the
+/// scales tensor (`#dnnl_format_tag_undef` selects the default plain `abx`
+/// layout).
+dnnl_status_t DNNL_API dnnl_primitive_attr_set_scales_v4(
+        dnnl_primitive_attr_t attr, int arg, int mask, int ndims,
+        const dnnl_dims_t group_dims, dnnl_data_type_t data_type,
+        int is_on_host, dnnl_quantization_mode_t qmode,
+        dnnl_format_tag_t format_tag);
+
 /// Sets primitive attributes zero points for primitive operations for a given
 /// memory argument. The zero points must be passed at execution time
 /// as an argument with index #DNNL_ARG_ATTR_ZERO_POINTS | arg.

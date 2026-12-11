@@ -117,6 +117,8 @@ bool primitive_attr_t::has_default_values(dnnl_primitive_attr::skip_mask_t mask,
             scales_.has_default_groups()));
     CHECK_ARG(IMPLICATION((bool)(~mask & smask_t::scales_data_type),
             scales_.has_default_data_type()));
+    CHECK_ARG(IMPLICATION((bool)(~mask & smask_t::scales_format),
+            scales_.has_default_format()));
     CHECK_MASK(smask_t::zero_points, zero_points_);
     CHECK_ARG(IMPLICATION((bool)(~mask & smask_t::zero_points_groups),
             zero_points_.has_default_groups()));
@@ -675,9 +677,18 @@ status_t dnnl_primitive_attr_set_scales_v2(primitive_attr_t *attr, int arg,
 status_t dnnl_primitive_attr_set_scales_v3(primitive_attr_t *attr, int arg,
         int mask, int group_ndims, const dims_t group_dims,
         data_type_t data_type, int is_on_host, quantization_mode_t qmode) {
+    return dnnl_primitive_attr_set_scales_v4(attr, arg, mask, group_ndims,
+            group_dims, data_type, is_on_host, qmode, format_tag::undef);
+}
+
+status_t dnnl_primitive_attr_set_scales_v4(primitive_attr_t *attr, int arg,
+        int mask, int group_ndims, const dims_t group_dims,
+        data_type_t data_type, int is_on_host, quantization_mode_t qmode,
+        format_tag_t format_tag) {
     using namespace data_type;
     VCHECK_ATTR(attr, VERBOSE_NULL_ARG);
     VCHECK_ATTR(arg >= 0, VERBOSE_BAD_PARAM, "arg");
+    VCHECK_ATTR(format_tag != format_tag::any, VERBOSE_BAD_PARAM, "format_tag");
     VCHECK_ATTR(utils::one_of(qmode, quantization_mode::static_sazp,
                         quantization_mode::static_sbzp,
                         quantization_mode::dynamic_mx,
@@ -696,14 +707,16 @@ status_t dnnl_primitive_attr_set_scales_v3(primitive_attr_t *attr, int arg,
     if (is_on_host) { // only single value host-side scale is supported
         VCHECK_ATTR(mask == 0, VERBOSE_BAD_PARAM, "mask");
         VCHECK_ATTR(group_ndims == 0, VERBOSE_BAD_PARAM, "group_ndims");
+        VCHECK_ATTR(format_tag == format_tag::undef, VERBOSE_BAD_PARAM,
+                "format_tag");
     } else {
         VCHECK_ATTR(mask >= 0, VERBOSE_BAD_PARAM, "mask");
         VCHECK_ATTR(group_ndims >= 0, VERBOSE_BAD_PARAM, "group_ndims");
     }
     VCHECK_ATTR(IMPLICATION(group_ndims > 0, mask > 0), VERBOSE_BAD_PARAM,
             "mask incompatible with group_dims");
-    return attr->scales_.set(
-            arg, mask, data_type, group_ndims, group_dims, is_on_host, qmode);
+    return attr->scales_.set(arg, mask, data_type, group_ndims, group_dims,
+            is_on_host, qmode, format_tag);
 }
 
 status_t dnnl_primitive_attr_set_zero_points_mask(

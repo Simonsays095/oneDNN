@@ -55,6 +55,14 @@ TEST(comparison_operators_t, TestAttrScales) {
         attr.set_scales_mask(arg, 0);
         ASSERT_EQ(compare(default_attr, attr), false);
     }
+
+    dnnl::primitive_attr plain_attr, trans_attr;
+    plain_attr.set_scales(DNNL_ARG_WEIGHTS, 3, {32, 1}, memory::data_type::f16,
+            false, quantization_mode::static_sazp, memory::format_tag::ab);
+    trans_attr.set_scales(DNNL_ARG_WEIGHTS, 3, {32, 1}, memory::data_type::f16,
+            false, quantization_mode::static_sazp, memory::format_tag::ba);
+    ASSERT_EQ(compare(plain_attr, trans_attr), false);
+    TEST_SELF_COMPARISON(trans_attr);
 }
 
 TEST(comparison_operators_t, TestAttrZeroPoints) {

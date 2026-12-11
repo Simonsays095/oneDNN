@@ -321,6 +321,8 @@ status_t pd_t::init_attrs(const impl::engine_t *engine) {
     c_quant.scale_ndims = quant_entry_ndims(c_scales, c_scale_md_, -1);
 
     a_quant.scales_type = a_scales.get_data_type();
+    a_quant.scale_trans
+            = (ndims >= 2 && a_scales.get_format_tag() == get_aby_tag(ndims));
     a_quant.zp_type = a_zps.get_data_type();
     a_quant.gs_type = a_gs.get_data_type();
     a_quant.force_gs = !a_gs.has_default_values();
@@ -366,6 +368,8 @@ status_t pd_t::init_attrs(const impl::engine_t *engine) {
     }
 
     b_quant.scales_type = b_scales.get_data_type();
+    b_quant.scale_trans
+            = (ndims >= 2 && b_scales.get_format_tag() == get_aby_tag(ndims));
     b_quant.zp_type = b_zps.get_data_type();
     b_quant.gs_type = b_gs.get_data_type();
     b_quant.force_gs = !b_gs.has_default_values();
@@ -550,10 +554,21 @@ status_t pd_t::scales_ok(const impl::engine_t *engine) {
                 IMPLICATION((mask & k_mask), !x_scales.has_default_groups()),
                 "%s: K quantization without groups",
                 VERBOSE_UNSUPPORTED_SCALES_CFG);
+
+        const auto fmt_tag = x_scales.get_format_tag();
+        const auto &scale_md = (s == DNNL_ARG_A) ? a_scale_md_ : b_scale_md_;
+        VDISPATCH_GEMM(utils::one_of(fmt_tag, format_tag::undef,
+                               get_abx_tag(ndims), get_aby_tag(ndims))
+                        && is_md_gemm_compatible_plain_format(&scale_md),
+                "%s: unsupported A/B scales format",
+                VERBOSE_UNSUPPORTED_SCALES_CFG);
     }
 
     const auto &dst_scales = scales.get(DNNL_ARG_C);
     if (!dst_scales.has_default_values() && !dst_scales.is_host_scalar()) {
+        VDISPATCH_GEMM(dst_scales.has_default_format(),
+                "%s: unsupported C scales format",
+                VERBOSE_UNSUPPORTED_SCALES_CFG);
         auto mask = dst_scales.get_mask();
         bool supportedMask
                 = utils::one_of(mask, 0, mask_scalar, mask_per_oc, mask_per_ic)
@@ -805,7 +820,12 @@ status_t pd_t::init_GEMMProblem(
     // 1D tensors can be treated as either transposition - choose the one that
     // allows block loads (i.e. A -> N and B -> T)
     if (!problem.bOffset2D()) problem.BO.layout = MatrixLayout::T;
-    if (!problem.bScale2D()) problem.B_scale.layout = MatrixLayout::T;
+    problem.A_scale.layout = (problem.aScale2D() && a_quant.scale_trans)
+            ? MatrixLayout::T
+            : MatrixLayout::N;
+    problem.B_scale.layout = (!problem.bScale2D() || b_quant.scale_trans)
+            ? MatrixLayout::T
+            : MatrixLayout::N;
     if (b_quant.gs_ndims < 2) problem.Bg.layout = MatrixLayout::T;
 
     if (a_quant.zp_type != data_type::undef)
@@ -936,10 +956,16 @@ status_t pd_t::init_GEMMProblem(
 
     // A zero K stride needs the quantization rows laid out along M (A) or N (B).
     VDISPATCH_GEMM(
-            IMPLICATION(a_quant.k_broadcast, isColMajor(problem.AO.layout)),
+            IMPLICATION(a_quant.k_broadcast,
+                    isColMajor(problem.AO.layout)
+                            && (!problem.aScale2D()
+                                    || isColMajor(problem.A_scale.layout))),
             VERBOSE_UNSUPPORTED_ZP_CFG);
     VDISPATCH_GEMM(
-            IMPLICATION(b_quant.k_broadcast, !isColMajor(problem.BO.layout)),
+            IMPLICATION(b_quant.k_broadcast,
+                    !isColMajor(problem.BO.layout)
+                            && (!problem.bScale2D()
+                                    || !isColMajor(problem.B_scale.layout))),
             VERBOSE_UNSUPPORTED_ZP_CFG);
 
     return status::success;

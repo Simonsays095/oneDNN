@@ -73,9 +73,10 @@ status_t gen_t::launch_nocopy(const exec_ctx_t &ctx,
         const memory_storage_t *sround_seed, int po_count,
         const memory_storage_t **po_srcs, int64_t offset_a, int64_t offset_b,
         int64_t offset_c, int64_t offset_ao, int64_t offset_bo,
-        int64_t offset_aq, int64_t offset_bq, int64_t offset_co,
-        int64_t *offset_po_src, int32_t lda, int32_t ldb, int32_t ldc,
-        int32_t ldaq, int32_t ldbq, int32_t m, int32_t n, int32_t k, int32_t k0,
+        int64_t offset_as, int64_t offset_bs, int64_t offset_aq,
+        int64_t offset_bq, int64_t offset_co, int64_t *offset_po_src,
+        int32_t lda, int32_t ldb, int32_t ldc, int32_t ldaq, int32_t ldbq,
+        int32_t ldas, int32_t ldbs, int32_t m, int32_t n, int32_t k, int32_t k0,
         float alpha, float beta, int32_t cmask, bool last_k_block, bool swap_ab,
         bool disable_hilbert) const {
     if (pd()->desc()->batch() == 0) return status::success;
@@ -155,12 +156,12 @@ status_t gen_t::launch_nocopy(const exec_ctx_t &ctx,
         arg_list.set(argn++, *bg);
     }
 
-    if (problem->aOffset2D() || problem->aScale2D()
-            || problem->needsAGroupSums())
+    if (problem->aOffset2D() || problem->needsAGroupSums())
         arg_list.set(argn++, ldaq);
-    if (problem->bOffset2D() || problem->bScale2D()
-            || problem->needsBGroupSums())
+    if (problem->aScale2D()) arg_list.set(argn++, ldas);
+    if (problem->bOffset2D() || problem->needsBGroupSums())
         arg_list.set(argn++, ldbq);
+    if (problem->bScale2D()) arg_list.set(argn++, ldbs);
     if (pd()->with_mx_scale()) {
         auto ldcq = pd()->desc()->m() / problem->cqGroupM;
         arg_list.set(argn++, ldcq);
@@ -344,8 +345,8 @@ status_t gen_t::launch_nocopy(const exec_ctx_t &ctx,
 
     if (problem->aoPtrDims >= 1) arg_list.set(argn++, offset_ao);
     if (problem->boPtrDims >= 1) arg_list.set(argn++, offset_bo);
-    if (problem->aScale2D()) arg_list.set(argn++, offset_aq);
-    if (problem->bScale2D()) arg_list.set(argn++, offset_bq);
+    if (problem->aScale2D()) arg_list.set(argn++, offset_as);
+    if (problem->bScale2D()) arg_list.set(argn++, offset_bs);
     if (problem->needsAGroupSums()) arg_list.set(argn++, offset_aq);
     if (problem->needsBGroupSums()) arg_list.set(argn++, offset_bq);
 
@@ -594,27 +595,39 @@ status_t gen_t::execute(const exec_ctx_t &ctx) const {
 
     // The 2D quantization parameters are laid out for the full matrix, so
     // their leading dimension and block offsets use the full problem size.
-    bool aq_2d = problem.aOffset2D() || problem.aScale2D()
-            || problem.needsAGroupSums();
-    bool bq_2d = problem.bOffset2D() || problem.bScale2D()
-            || problem.needsBGroupSums();
-    bool aq_m_major = isColMajor(problem.needsAGroupSums() ? problem.Ag.layout
-                    : problem.aScale2D() ? problem.A_scale.layout
-                                         : problem.AO.layout);
-    bool bq_n_major = !isColMajor(problem.needsBGroupSums() ? problem.Bg.layout
-                    : problem.bScale2D() ? problem.B_scale.layout
-                                         : problem.BO.layout);
-    int32_t ldaq = 0, ldbq = 0;
-    if (aq_2d)
+    bool ao_ag_2d = problem.aOffset2D() || problem.needsAGroupSums();
+    bool bo_bg_2d = problem.bOffset2D() || problem.needsBGroupSums();
+    bool as_2d = problem.aScale2D();
+    bool bs_2d = problem.bScale2D();
+    bool aq_m_major = isColMajor(
+            problem.needsAGroupSums() ? problem.Ag.layout : problem.AO.layout);
+    bool bq_n_major = !isColMajor(
+            problem.needsBGroupSums() ? problem.Bg.layout : problem.BO.layout);
+    bool as_m_major = isColMajor(problem.A_scale.layout);
+    bool bs_n_major = !isColMajor(problem.B_scale.layout);
+    int32_t ldaq = 0, ldbq = 0, ldas = 0, ldbs = 0;
+    if (ao_ag_2d)
         ldaq = into<int32_t>(aq_m_major ? utils::div_up(m, problem.aqGroupM)
                                         : utils::div_up(k, problem.aqGroupK));
-    if (bq_2d)
+    if (as_2d)
+        ldas = into<int32_t>(as_m_major ? utils::div_up(m, problem.aqGroupM)
+                                        : utils::div_up(k, problem.aqGroupK));
+    if (bo_bg_2d)
         ldbq = into<int32_t>(bq_n_major ? utils::div_up(n, problem.bqGroupN)
                                         : utils::div_up(k, problem.bqGroupK));
+    if (bs_2d)
+        ldbs = into<int32_t>(bs_n_major ? utils::div_up(n, problem.bqGroupN)
+                                        : utils::div_up(k, problem.bqGroupK));
     if (swap_ab ? pd()->b_q2d_k_broadcast() : pd()->a_q2d_k_broadcast())
-        ldaq = 0;
+        ldaq = ldas = 0;
     if (swap_ab ? pd()->a_q2d_k_broadcast() : pd()->b_q2d_k_broadcast())
-        ldbq = 0;
+        ldbq = ldbs = 0;
+    int64_t off_as0 = (as_2d && a_scales)
+            ? int64_t(a_scales->offset() / problem.Ta_scale)
+            : 0;
+    int64_t off_bs0 = (bs_2d && b_scales)
+            ? int64_t(b_scales->offset() / problem.Tb_scale)
+            : 0;
 
     auto block_m = nocopy_info()->blocking[0];
     auto block_n = nocopy_info()->blocking[1];
@@ -649,9 +662,10 @@ status_t gen_t::execute(const exec_ctx_t &ctx) const {
                     bo, ao_host_scalar, bo_host_scalar, a_scales, b_scales,
                     c_scales, ag, bg, *co, co_host_scalar, nullptr,
                     zero_buf_scratchpad.get(), sround_seed, po_count, po_srcs,
-                    off_a0, off_b0, off_c0, off_aq0, off_bq0, off_aq0, off_bq0,
-                    off_co0, po_offsets0, lda, ldb, ldc, ldaq, ldbq, m, n, 0, 1,
-                    1.0f, beta, 0, false, swap_ab, true);
+                    off_a0, off_b0, off_c0, off_aq0, off_bq0, off_as0, off_bs0,
+                    off_aq0, off_bq0, off_co0, po_offsets0, lda, ldb, ldc, ldaq,
+                    ldbq, ldas, ldbs, m, n, 0, 1, 1.0f, beta, 0, false, swap_ab,
+                    true);
             if (status) return status;
             beta = 1.0f;
         }
@@ -680,11 +694,19 @@ status_t gen_t::execute(const exec_ctx_t &ctx) const {
 
                 auto off_aq = off_aq0;
                 auto off_bq = off_bq0;
-                if (aq_2d)
+                auto off_as = off_as0;
+                auto off_bs = off_bs0;
+                if (ao_ag_2d)
                     off_aq += quant_offset(aq_m_major, ldaq, problem.aqGroupM,
                             problem.aqGroupK, Bm, Bk);
-                if (bq_2d)
+                if (bo_bg_2d)
                     off_bq += quant_offset(bq_n_major, ldbq, problem.bqGroupN,
+                            problem.bqGroupK, Bn, Bk);
+                if (as_2d)
+                    off_as += quant_offset(as_m_major, ldas, problem.aqGroupM,
+                            problem.aqGroupK, Bm, Bk);
+                if (bs_2d)
+                    off_bs += quant_offset(bs_n_major, ldbs, problem.bqGroupN,
                             problem.bqGroupK, Bn, Bk);
 
                 // Zero point vectors are indexed by m (A) or n (B) only.
@@ -723,11 +745,11 @@ status_t gen_t::execute(const exec_ctx_t &ctx) const {
                         b_scales, c_scales, ag, bg, *co, co_host_scalar,
                         c_temp.get(), zero_buf_scratchpad.get(), sround_seed,
                         po_count, po_srcs, off_a_src, off_b_src, off_c, off_ao,
-                        off_bo, off_aq, off_bq, off_co, po_offsets, lda, ldb,
-                        ldc, ldaq, ldbq, into<int32_t>(size_m),
-                        into<int32_t>(size_n), into<int32_t>(size_k), k0, alpha,
-                        eff_beta, cmask, last_k_block, swap_ab,
-                        disable_hilbert);
+                        off_bo, off_as, off_bs, off_aq, off_bq, off_co,
+                        po_offsets, lda, ldb, ldc, ldaq, ldbq, ldas, ldbs,
+                        into<int32_t>(size_m), into<int32_t>(size_n),
+                        into<int32_t>(size_k), k0, alpha, eff_beta, cmask,
+                        last_k_block, swap_ab, disable_hilbert);
 
                 if (status) return status;
             }

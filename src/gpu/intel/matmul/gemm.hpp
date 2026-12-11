@@ -209,6 +209,9 @@ private:
         if (!mergeable(qdims, md.dims, p, q)) return false;
         merge_dims(qdims, md.ndims, p, q);
         const int nd = merged_md.ndims;
+        memory_desc_t merged_qmd;
+        if (memory_desc_reshape(merged_qmd, qmd, nd, qdims) != status::success)
+            return false;
         int mask = dims_to_mask(qdims, nd);
         dims_t dims {};
         int qndims = 0;
@@ -224,9 +227,18 @@ private:
             dims[0] = tdims[nd - 2] / qdims[nd - 2];
             dims[1] = tdims[nd - 1] / qdims[nd - 1];
         }
+        format_tag_t reshaped_tag = format_tag::undef;
+        if (!entry.has_default_format()) {
+            if (entry.get_format_tag() == get_aby_tag(md.ndims))
+                reshaped_tag = get_aby_tag(nd);
+            else if (entry.get_format_tag() == get_abx_tag(md.ndims))
+                reshaped_tag = get_abx_tag(nd);
+            else
+                return false;
+        }
         quant_entry_t reshaped_entry;
         CHECK_BOOL(reshaped_entry.set(mask, entry.get_data_type(), qndims, dims,
-                false, entry.get_quantization_mode()));
+                false, entry.get_quantization_mode(), reshaped_tag));
         CHECK_BOOL(entries.set(arg, reshaped_entry));
         return true;
     }

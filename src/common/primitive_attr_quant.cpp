@@ -36,6 +36,7 @@ size_t quant_entry_t::get_hash() const {
                 seed, group_dims_, group_ndims_);
     seed = hash_combine(seed, is_host_scalar_);
     seed = hash_combine(seed, qmode_);
+    seed = hash_combine(seed, static_cast<size_t>(format_tag_));
     return seed;
 }
 
@@ -45,6 +46,7 @@ void quant_entry_t::serialize(serialization_stream_t &sstream) const {
     sstream.append_array(group_ndims_, group_dims_);
     sstream.append(is_host_scalar_);
     sstream.append(qmode_);
+    sstream.append(format_tag_);
 }
 
 quant_entry_t quant_entry_t::deserialize(deserializer_t &d) {
@@ -56,6 +58,7 @@ quant_entry_t quant_entry_t::deserialize(deserializer_t &d) {
     e.group_ndims_ = static_cast<int>(group_ndims);
     d.pop(e.is_host_scalar_);
     d.pop(e.qmode_);
+    d.pop(e.format_tag_);
     return e;
 }
 
@@ -65,14 +68,18 @@ std::string quant_entry_t::get_verbose() const {
     s.append(":").append(dnnl_dt2str(data_type_));
     if (is_host_scalar_) { s.append(":host_scalar"); }
 
-    // Dump the optional trailing fields (groups, quantization mode) in backward
-    // direction so that a present later field forces earlier slots to be
-    // emitted (empty when unset). This keeps the quantization mode in its own
-    // slot instead of being misread as the groups field, and avoids nesting a
-    // condition for each next dumping part.
+    // Dump the optional trailing fields (groups, quantization mode, format tag)
+    // in backward direction so that a present later field forces earlier slots
+    // to be emitted (empty when unset).
     std::string str, str_tmp;
-    if (!has_default_qmode()) {
-        str_tmp = std::string(":") + dnnl_quantization_mode2str(qmode_);
+    if (!has_default_format()) {
+        str_tmp = std::string(":") + dnnl_fmt_tag2str(format_tag_);
+        str = str_tmp + str;
+    }
+    if (!str.empty() || !has_default_qmode()) {
+        str_tmp = std::string(":")
+                + (!has_default_qmode() ? dnnl_quantization_mode2str(qmode_)
+                                        : std::string());
         str = str_tmp + str;
     }
     if (!str.empty() || !has_default_groups()) {

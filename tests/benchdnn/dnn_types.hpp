@@ -232,14 +232,16 @@ struct attr_t {
                     dnnl_data_type_t adt = dnnl_f32,
                     const std::vector<dnnl_dim_t> &agroups = {},
                     dnnl_quantization_mode_t aqmode
-                    = dnnl_quantization_mode_static_sazp)
+                    = dnnl_quantization_mode_static_sazp,
+                    const std::string &atag = tag::abx)
                 : policy(apolicy)
                 , scale(ascale)
                 , dt(adt)
                 , groups(agroups)
                 , mask_input(policy == POLICY_TOTAL ? mask_input_t::none
                                                     : mask_input_t::policy)
-                , qmode(aqmode) {}
+                , qmode(aqmode)
+                , tag(atag) {}
 
             int from_str(const std::string &s);
 
@@ -269,6 +271,7 @@ struct attr_t {
             int64_t mask = INT_MIN;
             mask_input_t mask_input = mask_input_t::none;
             dnnl_quantization_mode_t qmode = dnnl_quantization_mode_static_sazp;
+            std::string tag = tag::abx;
         };
 
         void set(int arg, const entry_t &scale) { scales[arg] = scale; }

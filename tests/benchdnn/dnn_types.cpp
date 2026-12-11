@@ -233,11 +233,9 @@ int attr_t::policy2mask(int arg, policy_t policy, int ndims,
 
         if (ndims < 2) SAFE_V(FAIL);
         switch (policy) {
-            case PER_DIM_1:
             case PER_OC: return (1 << (ndims - 1));
             case PER_OCIC: return (1 << (ndims - 1)) + (1 << (ndims - 2));
-            case PER_TENSOR: return get_default_mask(policy, ndims);
-            default: SAFE_V(FAIL); return -1;
+            default: return get_default_mask(policy, ndims);
         }
     } else if (prim_kind == dnnl_layer_normalization) {
         if (arg != DNNL_ARG_SRC_1 || policy != policy_t::PER_OC)
@@ -351,16 +349,36 @@ int attr_t::arg_scales_t::entry_t::from_str(const std::string &s) {
     }
     HANDLE_DANGLING_SYMBOL_AND_END_OF_STRING();
 
-    // process the quantization mode; it always follows a (possibly empty)
-    // groups field, so it is parsed as the trailing token
-    const auto qmode_str = parser::get_substr(s, start_pos, ':');
-    this->qmode = parser::parsers::str2quantization_mode(qmode_str);
-    if (this->qmode == dnnl_quantization_mode_undef) {
+    // process the quantization mode and optional format tag; accept either
+    // `...:GROUPS:QMODE[:TAG]`, `...:GROUPS::TAG`, or shorthand `...:GROUPS:TAG`.
+    const auto qmode_or_tag_str = parser::get_substr(s, start_pos, ':');
+    if (!qmode_or_tag_str.empty()) {
+        const auto parsed_qmode
+                = parser::parsers::str2quantization_mode(qmode_or_tag_str);
+        if (parsed_qmode != dnnl_quantization_mode_undef) {
+            this->qmode = parsed_qmode;
+        } else if (start_pos == std::string::npos
+                && check_tag(qmode_or_tag_str) == OK) {
+            this->tag = qmode_or_tag_str;
+            return OK;
+        } else {
+            BENCHDNN_PRINT(0,
+                    "Error: quantization mode or tag \'%s\' was not "
+                    "recognized.\n",
+                    qmode_or_tag_str.c_str());
+            SAFE_V(FAIL);
+        }
+    }
+    HANDLE_DANGLING_SYMBOL_AND_END_OF_STRING();
+
+    const auto tag_str = parser::get_substr(s, start_pos, ':');
+    if (tag_str.empty() || check_tag(tag_str) != OK) {
         BENCHDNN_PRINT(0,
-                "Error: quantization mode \'%s\' was not recognized.\n",
-                qmode_str.c_str());
+                "Error: scale format tag \'%s\' was not recognized.\n",
+                tag_str.c_str());
         SAFE_V(FAIL);
     }
+    this->tag = tag_str;
     HANDLE_DANGLING_SYMBOL_AND_END_OF_STRING();
 
     return OK;
@@ -943,6 +961,7 @@ std::ostream &operator<<(
     if (scale.has_single_element()) s << ":" << scale.scale;
 
     s << dump_fields_backward({
+            {scale.tag != tag::abx, scale.tag},
             {scale.qmode != dnnl_quantization_mode_static_sazp,
                     quantization_mode2str(scale.qmode)},
             {!scale.groups.empty(), dims2str(scale.groups)},
@@ -1610,9 +1629,16 @@ dnnl_status_t create_dnnl_attr(
                     ? args_mask
                     : as.get_mask(arg_name, dnnl_undefined_primitive, ndims);
 
-            DNN_SAFE_STATUS(dnnl_primitive_attr_set_scales_v3(dnnl_attr,
-                    arg_name, mask, static_cast<int>(e.groups.size()),
-                    e.groups.data(), e.dt, e.is_host_scalar(), e.qmode));
+            dnnl_format_tag_t fmt_tag = dnnl_format_tag_undef;
+            if (e.tag != tag::abx && mask > 0 && ndims > 0) {
+                const auto norm_tag = normalize_tag(e.tag, ndims);
+                fmt_tag = str2fmt_tag(norm_tag.c_str());
+            }
+
+            DNN_SAFE_STATUS(
+                    dnnl_primitive_attr_set_scales_v4(dnnl_attr, arg_name, mask,
+                            static_cast<int>(e.groups.size()), e.groups.data(),
+                            e.dt, e.is_host_scalar(), e.qmode, fmt_tag));
         }
     }
 
@@ -2295,6 +2321,9 @@ void maybe_post_ops(const attr_t &attr, float &val, float sum_val,
 // `dst_dt` helps to decide on sum_dt. When it's not f32, `sum.dt` must be
 // preserved, otherwise, updated.
 void update_cpu_ref_attrs(attr_t &attr, dnnl_data_type_t dst_dt) {
+    for (auto &s : attr.scales.scales) {
+        s.second.tag = tag::abx;
+    }
     auto &po = attr.post_ops;
     for (int idx = 0; idx < po.len(); ++idx) {
         auto &e = po.entry[idx];

@@ -2628,15 +2628,17 @@ int init_memory_args(dnn_mem_map_t &mem_map, const base_prb_t *base_prb,
             const auto mask = sc.get_mask(exec_arg, prim_kind,
                     query_md_ndims(arg_md), has_channel_groups);
             const auto &groups = sc.get(exec_arg).groups;
+            const auto &sc_tag = sc.get(exec_arg).tag;
+            const bool has_custom_tag = sc_tag != tag::abx;
 
             if (mask > 0) {
                 const auto &md = query_md(const_pd, exec_arg);
                 if (has_runtime_dims(md)) {
                     const auto prb_md = base_prb->get_md(exec_arg);
-                    dims = md2dims(prb_md, mask, false, groups);
+                    dims = md2dims(prb_md, mask, has_custom_tag, groups);
                     ndims = static_cast<int>(dims.size());
                 } else {
-                    dims = md2dims(md, mask, false, groups);
+                    dims = md2dims(md, mask, has_custom_tag, groups);
                     ndims = static_cast<int>(dims.size());
                 }
             } else {
@@ -2654,8 +2656,8 @@ int init_memory_args(dnn_mem_map_t &mem_map, const base_prb_t *base_prb,
             }
 
             benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> scales_md;
-            DNN_SAFE(dnn_mem_t::init_md(
-                             scales_md, ndims, dims.data(), dt, tag::abx),
+            DNN_SAFE(dnn_mem_t::init_md(scales_md, ndims, dims.data(), dt,
+                             mask > 0 ? sc_tag : tag::abx),
                     WARN);
             mem_map.emplace(exec_sc_arg,
                     dnn_mem_t(scales_md, test_engine, /* prefill = */ true));

@@ -52,6 +52,7 @@ struct quant_params_t {
     bool zp_after_scale = false;
     // static_sbzp parameters that do not vary over K, read with a zero K stride.
     bool k_broadcast = false;
+    bool scale_trans = false;
 };
 
 status_t transfer_post_ops(

@@ -661,6 +661,7 @@ struct dnnl_primitive_attr {
         rounding_mode = 1u << 17,
         precomputed_reductions = 1u << 18,
         post_ops_inplace = (unsigned)post_ops | (1u << 19),
+        scales_format = (unsigned)scales | (1u << 20),
     };
 
     /** Returns true if the attributes have default values.

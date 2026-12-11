@@ -114,8 +114,9 @@ struct gen_t : public primitive_t {
             auto attr_skip_mask = smask_t::post_ops | smask_t::fpmath_mode
                     | smask_t::accumulation_mode | smask_t::rounding_mode
                     | smask_t::scales | smask_t::scales_data_type
-                    | smask_t::scales_groups | smask_t::precomputed_reductions
-                    | smask_t::zero_points | smask_t::zero_points_data_type
+                    | smask_t::scales_groups | smask_t::scales_format
+                    | smask_t::precomputed_reductions | smask_t::zero_points
+                    | smask_t::zero_points_data_type
                     | smask_t::zero_points_groups | smask_t::post_ops_inplace
                     | smask_t::gpu_attr;
             VDISPATCH_GEMM(attr()->has_default_values(attr_skip_mask),
@@ -763,9 +764,10 @@ private:
             const memory_storage_t *sround_seed, int po_count,
             const memory_storage_t **po_src, int64_t offset_a, int64_t offset_b,
             int64_t offset_c, int64_t offset_ao, int64_t offset_bo,
-            int64_t offset_aq, int64_t offset_bq, int64_t offset_co,
-            int64_t *offset_po_src, int32_t lda, int32_t ldb, int32_t ldc,
-            int32_t ldaq, int32_t ldbq, int32_t m, int32_t n, int32_t k,
+            int64_t offset_as, int64_t offset_bs, int64_t offset_aq,
+            int64_t offset_bq, int64_t offset_co, int64_t *offset_po_src,
+            int32_t lda, int32_t ldb, int32_t ldc, int32_t ldaq, int32_t ldbq,
+            int32_t ldas, int32_t ldbs, int32_t m, int32_t n, int32_t k,
             int32_t k0, float alpha, float beta, int32_t cmask,
             bool last_k_block, bool swap_ab, bool disable_hilbert) const;
 

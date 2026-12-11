@@ -4395,11 +4395,13 @@ struct primitive_attr : public handle<dnnl_primitive_attr_t> {
     void set_scales(int arg, int mask, const memory::dims &groups,
             memory::data_type data_type = memory::data_type::f32,
             bool is_on_host = false,
-            quantization_mode qmode = quantization_mode::static_sazp) {
-        error::wrap_c_api(dnnl_primitive_attr_set_scales_v3(get(), arg, mask,
-                                  (int)groups.size(), groups.data(),
-                                  memory::convert_to_c(data_type), is_on_host,
-                                  convert_to_c(qmode)),
+            quantization_mode qmode = quantization_mode::static_sazp,
+            memory::format_tag format_tag = memory::format_tag::undef) {
+        error::wrap_c_api(
+                dnnl_primitive_attr_set_scales_v4(get(), arg, mask,
+                        (int)groups.size(), groups.data(),
+                        memory::convert_to_c(data_type), is_on_host,
+                        convert_to_c(qmode), memory::convert_to_c(format_tag)),
                 "could not set scales primitive attribute");
     }
 
