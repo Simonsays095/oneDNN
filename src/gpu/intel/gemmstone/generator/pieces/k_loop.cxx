@@ -1858,6 +1858,8 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
             if (lateKLoopCheck)
                 state.raVFlag.unlock(state.flagAP);
             syncall();  /* Avoid unnecessary SWSB dependencies entering loop. */
+            int kGran = noFinalBarrier ? 1 : quantKGranularity(problem, strategy);
+            ls.counterIsMultipleOf(kGran);
             ls.materialize();
 
     // Release barrier header from short k loop.

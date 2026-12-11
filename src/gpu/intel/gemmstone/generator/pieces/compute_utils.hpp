@@ -156,6 +156,22 @@ static inline std::tuple<int,int,int,int> targetKernelTiling(ngen::HW hw, const 
     return std::make_tuple(0,0,0,0);
 }
 
+// Guaranteed K-loop counter granularity (in elements) implied by grouped quantization.
+static inline int quantKGranularity(const GEMMProblem &problem, const GEMMStrategy &strategy)
+{
+    if (!problem.quantKAligned || strategy.prefetchABL3 > 0) return 1;
+    int gran = 1;
+    if (problem.quantized2DA() && problem.aqGroupK > 1)
+        gran = lcm(gran, problem.aqGroupK);
+    if (problem.quantized2DB() && problem.bqGroupK > 1)
+        gran = lcm(gran, problem.bqGroupK);
+    if (strategy.kParallelLocal && strategy.kInterleave && strategy.kInterleaveChunk > 0)
+        gran = gcd(gran, strategy.kInterleaveChunk);
+    if ((strategy.slmA || strategy.slmB) && (gran % std::max(1, strategy.unrollKSLM) != 0))
+        return 1;
+    return gran;
+}
+
 GEMMSTONE_NAMESPACE_END
 
 #endif

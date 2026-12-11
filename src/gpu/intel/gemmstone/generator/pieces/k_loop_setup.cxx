@@ -192,14 +192,22 @@ bool Generator<hw>::kLoopSetup(const GEMMProblem &problem, const GEMMStrategy &s
     // When A/B are overaligned (e.g. 1b with assumed 4b alignment), and k dimension is contiguous
     //  in memory, can safely expand remainder load k based on the alignment. This avoids
     //  slow memory accesses.
-        if (!strategy.slmA && !isColMajor(problem.A.layout)) {
+        if (!strategy.slmA && !isColMajor(problem.A.layout) && !Ta_load.is3()) {
             ka_loadRem = std::max(ka_loadRem, problem.A.alignment / Ta_load);
             ka_loadRem = std::min(ka_loadRem, strategy.ka_load);
         }
-        if (!strategy.slmB &&  isColMajor(problem.B.layout)) {
+        if (!strategy.slmB &&  isColMajor(problem.B.layout) && !Tb_load.is3()) {
             kb_loadRem = std::max(kb_loadRem, problem.B.alignment / Tb_load);
             kb_loadRem = std::min(kb_loadRem, strategy.kb_load);
         }
+
+    int kGuarantee = quantKGranularity(problem, strategy);
+    if (state.kNoBarrierStart.isValid() || state.kNoBarrierEnd.isValid())
+        kGuarantee = 1;
+    if (!strategy.slmA && kGuarantee > 1)
+        ka_loadRem = std::max(ka_loadRem, gcd(kGuarantee, strategy.ka_load));
+    if (!strategy.slmB && kGuarantee > 1)
+        kb_loadRem = std::max(kb_loadRem, gcd(kGuarantee, strategy.kb_load));
 
     // Minimum K granularity of a remainder step (in elements). Matrix alignment applies to the leading
     //  dimension, so it only constrains K for row-major A / column-major B. Otherwise, VNNI layouts cannot be
@@ -210,7 +218,9 @@ bool Generator<hw>::kLoopSetup(const GEMMProblem &problem, const GEMMStrategy &s
         auto T = isA ? Ta_load : Tb_load;
         auto &L = isA ? state.A_layout : state.B_layout;
         bool kLeading = (isColMajor(X.layout) != isA);
-        return kLeading ? std::max<int>(1, X.alignment / T) : std::max<int>(1, L.crosspack());
+        int alignBits = 8 * std::max<int>(1, X.alignment);
+        int gran = kLeading ? (alignBits / gcd(alignBits, T.bits())) : std::max<int>(1, L.crosspack());
+        return lcm(gran, kGuarantee);
     };
 
     // Early-dequantized remainder loads cover at most one quantization group.
@@ -243,19 +253,31 @@ bool Generator<hw>::kLoopSetup(const GEMMProblem &problem, const GEMMStrategy &s
                 alignElems, strategy.kb_load);
     }
 
+    if (!strategy.slmA && !strategy.A.address2D && problem.A.layout == MatrixLayout::T
+            && (ka_loadRem * Ta_load.bits()) % 8 != 0)
+        stub("Sub-byte A k-remainder load must be byte-aligned");
+    if (!strategy.slmB && !strategy.B.address2D && problem.B.layout == MatrixLayout::N
+            && (kb_loadRem * Tb_load.bits()) % 8 != 0)
+        stub("Sub-byte B k-remainder load must be byte-aligned");
+
     // Fragment the A, B layouts into smaller blocks (usually 1 row/column) for remainder loads.
     state.A_layoutRem = state.A_layout.tryCreateFromSlice(state.A_addrsRem, state.A_addrs, true,  0, ka_loadRem, strategy.A.padded);
     state.B_layoutRem = state.B_layout.tryCreateFromSlice(state.B_addrsRem, state.B_addrs, false, 0, kb_loadRem, strategy.B.padded);
     if (!state.A_layoutRem || !state.B_layoutRem) return false;
 
+    bool aRemNeedsKMask = (kGuarantee % ka_loadRem) != 0;
+    bool bRemNeedsKMask = (kGuarantee % kb_loadRem) != 0;
+    if (!aRemNeedsKMask) A_lateKRem = A_descRem = false;
+    if (!bRemNeedsKMask) B_lateKRem = B_descRem = false;
+
     // Add k masking now for block 2D loads. Otherwise it is done later, or not at all.
-    if (a2D && (ka_loadRem > 1)) addRemainder(state.A_layoutRem, false, true, AvoidFragment);
-    if (b2D && (kb_loadRem > 1)) addRemainder(state.B_layoutRem, true, false, AvoidFragment);
+    if (a2D && (ka_loadRem > 1) && aRemNeedsKMask) addRemainder(state.A_layoutRem, false, true, AvoidFragment);
+    if (b2D && (kb_loadRem > 1) && bRemNeedsKMask) addRemainder(state.B_layoutRem, true, false, AvoidFragment);
 
     // Manually set k remainder flags in the overaligned case.
-    if (ka_loadRem > 1 && !A_lateKRem) for (auto &block: state.A_layoutRem)
+    if (ka_loadRem > 1 && !A_lateKRem && aRemNeedsKMask) for (auto &block: state.A_layoutRem)
         block.remainderC = true;
-    if (kb_loadRem > 1 && !B_lateKRem) for (auto &block: state.B_layoutRem)
+    if (kb_loadRem > 1 && !B_lateKRem && bRemNeedsKMask) for (auto &block: state.B_layoutRem)
         block.remainderR = true;
 
     // Ai/Bi remainders.
@@ -285,23 +307,25 @@ bool Generator<hw>::kLoopSetup(const GEMMProblem &problem, const GEMMStrategy &s
     Bi_hasKRem = Bi_lateKRem = false;
     Ai_remIncrCopy = Bi_remIncrCopy = false;
 
-    if (ai2D && (ka_loadRem > 1) && state.Ai_strategy.address2D) {
+    bool slmNeedsKRem = (kGuarantee % std::max(1, strategy.unrollKSLM)) != 0;
+
+    if (slmNeedsKRem && ai2D && (ka_loadRem > 1) && state.Ai_strategy.address2D) {
         Ai_hasKRem = true;
         addRemainder(state.Ai_layoutRem, false, true, AvoidFragment);
     }
 
-    if (bi2D && (kb_loadRem > 1) && state.Bi_strategy.address2D) {
+    if (slmNeedsKRem && bi2D && (kb_loadRem > 1) && state.Bi_strategy.address2D) {
         Bi_hasKRem = true;
         addRemainder(state.Bi_layoutRem, true, false, AvoidFragment);
     }
 
-    if (strategy.slmA && !Ai_hasKRem)
+    if (slmNeedsKRem && strategy.slmA && !Ai_hasKRem)
         Ai_lateKRem |= !isRegisterColMajor(Ta_ext, state.Ai, state.Ai_strategy);
-    if (strategy.slmB && !Bi_hasKRem)
+    if (slmNeedsKRem && strategy.slmB && !Bi_hasKRem)
         Bi_lateKRem |=  isRegisterColMajor(Tb_ext, state.Bi, state.Bi_strategy);
 
-    Ai_incrementalRem = strategy.slmA && !state.Ai_hasKRem && !state.Ai_lateKRem;
-    Bi_incrementalRem = strategy.slmB && !state.Bi_hasKRem && !state.Bi_lateKRem;
+    Ai_incrementalRem = slmNeedsKRem && strategy.slmA && !state.Ai_hasKRem && !state.Ai_lateKRem;
+    Bi_incrementalRem = slmNeedsKRem && strategy.slmB && !state.Bi_hasKRem && !state.Bi_lateKRem;
     aioShareRem = state.aioShare;
     bioShareRem = state.bioShare;
 
@@ -462,6 +486,8 @@ bool Generator<hw>::kLoopSetup(const GEMMProblem &problem, const GEMMStrategy &s
         bool slm = isA ? strategy.slmA : strategy.slmB;
         if (layout.empty() || (slm && !late)) return;
         int groups = isA ? state.kaqRemGroups : state.kbqRemGroups;
+        if ((isColMajor(layout.addressing().layout) != isA) && (groups * layout.type().bits()) % 8 != 0)
+            stub("Sub-byte quantization k-remainder step must be byte-aligned");
         layoutRem = layout.tryCreateFromSlice(addrsRem, addrs, isA, 0, groups, layout.addressingStrategy().padded);
         if (!layoutRem) stub("Could not slice quantization parameters to RemGroups");
     };
