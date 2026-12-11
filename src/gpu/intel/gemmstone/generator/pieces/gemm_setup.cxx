@@ -1294,6 +1294,15 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
                 state.Ai_strategy.dpasw = false;
                 state.Ai_strategy.tileR = 0;
             }
+            if (!state.Ai_strategy.address2D && !isPacked(state.Ai.layout)) {
+                int coopElems = (state.Ai.layout == MatrixLayout::N && state.effCoopA == CoopSplit::MN) ? state.ma_slm
+                              : (state.Ai.layout == MatrixLayout::T && state.effCoopA != CoopSplit::MN) ? state.ka_slm : 0;
+                if (coopElems > 0) {
+                    int coopBits = coopElems * Ta_ext.bits();
+                    if (coopBits % 8 != 0) stub("Sub-byte SLM cooperative split must be byte-aligned");
+                    state.Ai.setAlignment(gcd<int>(state.Ai.alignment, coopBits / 8));
+                }
+            }
 
             // ... layout out to SLM.
             state.Ao.layout = MatrixLayout::Pc;
@@ -1439,6 +1448,15 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
             if (state.Bi_strategy.dpasw) {
                 state.Bi_strategy.dpasw = false;
                 state.Bi_strategy.tileC = 0;
+            }
+            if (!state.Bi_strategy.address2D && !isPacked(state.Bi.layout)) {
+                int coopElems = (state.Bi.layout == MatrixLayout::T && state.effCoopB == CoopSplit::MN) ? state.nb_slm
+                              : (state.Bi.layout == MatrixLayout::N && state.effCoopB != CoopSplit::MN) ? state.kb_slm : 0;
+                if (coopElems > 0) {
+                    int coopBits = coopElems * Tb_ext.bits();
+                    if (coopBits % 8 != 0) stub("Sub-byte SLM cooperative split must be byte-aligned");
+                    state.Bi.setAlignment(gcd<int>(state.Bi.alignment, coopBits / 8));
+                }
             }
 
             // ... layout out to SLM.
@@ -1606,8 +1624,20 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
     }
 
     // Get register layouts for A/B/C.
-    CREATE_LAYOUT(state.A_layout, Ta_load, unrollM,          strategy.ka_load, problem.A, strategy.A, remM_A, remK_A, false);
-    CREATE_LAYOUT(state.B_layout, Tb_load, strategy.kb_load, unrollN,          problem.B, strategy.B, remK_B, remN_B, false);
+    auto effA_addr = problem.A;
+    auto effB_addr = problem.B;
+    if (!strategy.A.address2D && problem.A.layout == MatrixLayout::T) {
+        int stepBits = strategy.ka_load * Ta_load.bits();
+        if (stepBits % 8 != 0) stub("Sub-byte A k-load must be byte-aligned");
+        effA_addr.setAlignment(gcd<int>(effA_addr.alignment, stepBits / 8));
+    }
+    if (!strategy.B.address2D && problem.B.layout == MatrixLayout::N) {
+        int stepBits = strategy.kb_load * Tb_load.bits();
+        if (stepBits % 8 != 0) stub("Sub-byte B k-load must be byte-aligned");
+        effB_addr.setAlignment(gcd<int>(effB_addr.alignment, stepBits / 8));
+    }
+    CREATE_LAYOUT(state.A_layout, Ta_load, unrollM,          strategy.ka_load, effA_addr, strategy.A, remM_A, remK_A, false);
+    CREATE_LAYOUT(state.B_layout, Tb_load, strategy.kb_load, unrollN,          effB_addr, strategy.B, remK_B, remN_B, false);
 
     if (state.copyC) {
         if (state.useTempC)

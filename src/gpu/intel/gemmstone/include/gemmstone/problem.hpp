@@ -364,8 +364,12 @@ struct GEMMProblem : public CommonProblem {
             return Tc;
     }
 
-    bool isLegalAAlignment(int align, int unrollM) const { return (A.layout != MatrixLayout::N) || ((unrollM * Ta) % align == 0); }
-    bool isLegalBAlignment(int align, int unrollN) const { return (B.layout != MatrixLayout::T) || ((unrollN * Tb) % align == 0); }
+    bool isLegalAAlignment(int align, int unrollM) const { return (A.layout != MatrixLayout::N) || (((unrollM * Ta_ext.bits()) % (align * 8)) == 0); }
+    bool isLegalBAlignment(int align, int unrollN) const { return (B.layout != MatrixLayout::T) || (((unrollN * Tb_ext.bits()) % (align * 8)) == 0); }
+    bool isLegalCAlignment(int align, int unrollM, int unrollN) const {
+        int unrollX = isColMajor(C.layout) ? unrollM : unrollN;
+        return ((unrollX * Tc_ext.bits()) % (align * 8)) == 0;
+    }
 
     inline void autoTypeConversions(bool systolicAvailable);
     void transpose();

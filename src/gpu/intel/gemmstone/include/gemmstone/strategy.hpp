@@ -411,6 +411,7 @@ struct GEMMStrategy : public GEMMStrategyPOD
 
     bool legalAAlignment(const GEMMProblem &problem, int align) { return problem.isLegalAAlignment(align, unroll[LoopM]); }
     bool legalBAlignment(const GEMMProblem &problem, int align) { return problem.isLegalBAlignment(align, unroll[LoopN]); }
+    bool legalCAlignment(const GEMMProblem &problem, int align) { return problem.isLegalCAlignment(align, unroll[LoopM], unroll[LoopN]); }
 
     int repackPeriod(bool isA, const GEMMProblem &problem) const;
     int kAlign(const GEMMProblem &problem) const;
@@ -423,6 +424,8 @@ struct GEMMStrategy : public GEMMStrategyPOD
 
     bool allowDoubleMasking(LoopType loop) const { return doubleMasking || unroll[loop] == 1; }
 
+    bool registerInputA() const { return A.base.getModel() == ngen::ModelInvalid; }
+    bool registerInputB() const { return B.base.getModel() == ngen::ModelInvalid; }
     bool registerOutput() const { return C.base.getModel() == ngen::ModelInvalid; }
 
     bool aqGroupKCompatible(int groupK) const { return groupKCompatible(groupK, slmA ? unrollKSLM : ka_load); }

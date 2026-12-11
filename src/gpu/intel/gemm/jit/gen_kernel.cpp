@@ -376,31 +376,69 @@ status_t gen_desc_t::finalize(
     GEMMStrategy launch;
     try {
         if (str.empty()) {
-            // Update problem alignments to match catalog entry.
-            // Do not raise an alignment above the actual buffer alignment:
-            // catalog entries may accept lower alignments than
-            // driverInfo.alignment via unaligned access fallbacks, and
-            // overstating the alignment can cause illegal accesses (e.g. 2D
-            // block loads on a sub-DWord pitch).
-            if (!isPacked(problem_.A.layout)
-                    && problem_.Ta_ext.paddedSize()
-                            >= problem_.Ta.paddedSize()) {
-                problem_.A.setAlignment(std::max(problem_.Ta_ext.paddedSize(),
-                        std::min(entry_->driverInfo.alignment[0],
-                                int(problem_.A.alignment))));
-            }
+            // Update problem alignments to match catalog entry. When grouped
+            // quantization is active, clamp the natural descriptor alignment
+            // down to the platform's maximum useful message alignment and the
+            // per-thread tile step on 1D-addressed axes.
+            bool quantized = problem_.quantized2DA() || problem_.quantized2DB()
+                    || problem_.hasCMXScale() || problem_.hasCScale();
+            if (quantized) {
+                int max_align = (hw_ == ngen::HW::XeHPC || hw_ == ngen::HW::Xe2
+                                        || hw_ == ngen::HW::Xe3)
+                        ? 64
+                        : (hw_ == ngen::HW::XeHP || hw_ == ngen::HW::XeHPG)
+                        ? 32
+                        : 16;
+                auto tile_align = [](int elems, Type T) {
+                    int bits = elems * T.bits();
+                    return (bits % 8 == 0) ? int(utils::max_pow2_div(bits / 8))
+                                           : 0;
+                };
+                int unroll_m = entry_->driverInfo.unroll[LoopM];
+                int unroll_n = entry_->driverInfo.unroll[LoopN];
+                int legal_a = (problem_.A.layout == MatrixLayout::N)
+                        ? tile_align(unroll_m, problem_.Ta_ext)
+                        : max_align;
+                int legal_b = (problem_.B.layout == MatrixLayout::T)
+                        ? tile_align(unroll_n, problem_.Tb_ext)
+                        : max_align;
+                int legal_c = tile_align(
+                        isColMajor(problem_.C.layout) ? unroll_m : unroll_n,
+                        problem_.Tc_ext);
+                if (!legal_a || !legal_b || !legal_c)
+                    return reject("unaligned sub-byte tile");
 
-            if (!isPacked(problem_.B.layout)
-                    && problem_.Tb_ext.paddedSize()
-                            >= problem_.Tb.paddedSize()) {
-                problem_.B.setAlignment(std::max(problem_.Tb_ext.paddedSize(),
-                        std::min(entry_->driverInfo.alignment[1],
-                                int(problem_.B.alignment))));
-            }
-
-            if (!isPacked(problem_.C.layout)) {
-                problem_.C.setAlignment(std::max(problem_.Tc_ext.paddedSize(),
-                        entry_->restrictions.alignment[2]));
+                if (!isPacked(problem_.A.layout))
+                    problem_.A.setAlignment(std::min(
+                            {int(problem_.A.alignment), max_align, legal_a}));
+                if (!isPacked(problem_.B.layout))
+                    problem_.B.setAlignment(std::min(
+                            {int(problem_.B.alignment), max_align, legal_b}));
+                if (!isPacked(problem_.C.layout))
+                    problem_.C.setAlignment(std::min(
+                            {int(problem_.C.alignment), max_align, legal_c}));
+            } else {
+                if (!isPacked(problem_.A.layout)
+                        && problem_.Ta_ext.paddedSize()
+                                >= problem_.Ta.paddedSize()) {
+                    problem_.A.setAlignment(
+                            std::max(problem_.Ta_ext.paddedSize(),
+                                    std::min(entry_->driverInfo.alignment[0],
+                                            int(problem_.A.alignment))));
+                }
+                if (!isPacked(problem_.B.layout)
+                        && problem_.Tb_ext.paddedSize()
+                                >= problem_.Tb.paddedSize()) {
+                    problem_.B.setAlignment(
+                            std::max(problem_.Tb_ext.paddedSize(),
+                                    std::min(entry_->driverInfo.alignment[1],
+                                            int(problem_.B.alignment))));
+                }
+                if (!isPacked(problem_.C.layout)) {
+                    problem_.C.setAlignment(
+                            std::max(problem_.Tc_ext.paddedSize(),
+                                    entry_->restrictions.alignment[2]));
+                }
             }
 
             // Serialize after: may clear problem_.beta.

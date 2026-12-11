@@ -23,6 +23,7 @@
 #include "tools/benchstone/benchstone.hpp"
 #include "tools/benchstone/kernel_info.hpp"
 #include "tools/frontend.hpp"
+#include "tools/kernel_modifiers.hpp"
 
 #include "derby_utils.hpp"
 #include "hw_queries.hpp"
@@ -77,10 +78,11 @@ MultiderbyClient::MultiderbyClient(const std::string &stem, const MultiderbyOpti
     std::stringstream ss(stem);
     std::string s;
 
+    utils::KernelModifiers modifiers;
     kernelType.clear();
     ss >> s >> std::ws;
     kernelType = s;
-    while (utils::kernelModifier(s) != utils::KernelModifier::None) {
+    while (modifiers.parse(s)) {
         if (!(ss >> s)) fail("Missing kernel type");
         ss >> std::ws;
         kernelType += ' ' + s;
@@ -98,9 +100,33 @@ MultiderbyClient::MultiderbyClient(const std::string &stem, const MultiderbyOpti
     cp = parseLayout(cp, B);
     cp = parseLayout(cp, C);
 
-    if (A.alignment < Ta_ext.paddedSize()) A.setAlignment(Ta_ext.paddedSize());
-    if (B.alignment < Tb_ext.paddedSize()) B.setAlignment(Tb_ext.paddedSize());
-    if (C.alignment < Tc_ext.paddedSize()) C.setAlignment(Tc_ext.paddedSize());
+    auto elemAlign = [](int elems, Type T) {
+        int bits = elems * T.bits();
+        return (bits % 8 == 0) ? largest_pow2_divisor(bits / 8) : 1;
+    };
+    int gk = 1, gm = 1, gn = 1;
+    for (const auto &aq : {modifiers.aScale, modifiers.aOffset}) {
+        if (!aq.grouped()) continue;
+        gm = lcm(gm, std::max(aq.groupSize[0], 1));
+        gk = lcm(gk, std::max(aq.groupSize[1], 1));
+    }
+    for (const auto &bq : {modifiers.bScale, modifiers.bOffset}) {
+        if (!bq.grouped()) continue;
+        gk = lcm(gk, std::max(bq.groupSize[0], 1));
+        gn = lcm(gn, std::max(bq.groupSize[1], 1));
+    }
+    if (A.alignment == 0) {
+        int aElems = isColMajor(A.layout) ? std::min(gm, 16) : gk;
+        A.setAlignment(std::max(Ta_ext.paddedSize(), elemAlign(aElems, Ta_ext)));
+    }
+    if (B.alignment == 0) {
+        int bElems = isColMajor(B.layout) ? gk : std::min(gn, 16);
+        B.setAlignment(std::max(Tb_ext.paddedSize(), elemAlign(bElems, Tb_ext)));
+    }
+    if (C.alignment == 0) {
+        int cElems = isColMajor(C.layout) ? std::min(gm, 16) : std::min(gn, 16);
+        C.setAlignment(std::max(Tc_ext.paddedSize(), elemAlign(cElems, Tc_ext)));
+    }
 
     if (!ss) fail("Could not parse input");
 

@@ -124,10 +124,12 @@ void GEMMStrategy::preflight(HW hw, const GEMMProblem &problem)
     auto Ta_real = Ta.real();
 
     // Safety checks for alignment.
-    if (!legalAAlignment(problem, problem.A.alignment))
+    if (!registerInputA() && !legalAAlignment(problem, problem.A.alignment))
         stub("A alignment will be lost during m-parallelization");
-    if (!legalBAlignment(problem, problem.B.alignment))
+    if (!registerInputB() && !legalBAlignment(problem, problem.B.alignment))
         stub("B alignment will be lost during n-parallelization");
+    if (!registerOutput() && !legalCAlignment(problem, problem.C.alignment))
+        stub("C alignment will be lost during m/n-parallelization");
 
     // Addressing preflight.
 
@@ -425,6 +427,15 @@ void GEMMStrategy::preflight(HW hw, const GEMMProblem &problem)
     if (ka_load == 0 || kb_load == 0)
         stub("Zero k-load granularity is invalid");
 
+    if (!slmA && problem.A.layout == MatrixLayout::T
+            && ((ka_load * problem.Ta_ext.bits()) % 8 != 0
+                    || (ka_load_masked * problem.Ta_ext.bits()) % 8 != 0))
+        stub("Sub-byte A k-loads must be byte-aligned");
+    if (!slmB && problem.B.layout == MatrixLayout::N
+            && ((kb_load * problem.Tb_ext.bits()) % 8 != 0
+                    || (kb_load_masked * problem.Tb_ext.bits()) % 8 != 0))
+        stub("Sub-byte B k-loads must be byte-aligned");
+
     // u3 Block2DTranspose loads address k in whole dwords (32 elements = 3 dwords),
     //  so each k load must cover a whole number of dwords.
     auto u3DwordAligned = [](int k) { return (k * 3) % 32 == 0; };
@@ -498,18 +509,19 @@ void GEMMStrategy::preflight(HW hw, const GEMMProblem &problem)
     // A k-split copy gives each thread unrollKSLM / wg of k, which must be whole
     //  bytes of k-contiguous sub-byte data. Unpadded inputs can switch to a k
     //  split in remainder handling.
-    auto kSplitAlign = [](Type T, bool kContiguous, const MatrixAddressingStrategy &astrategy, int threads) {
-        bool subByteK = kContiguous && T.isSubByte() && !astrategy.padded && !isBlock2D(astrategy.accessType);
+    auto kSplitAlign = [](Type T, bool kContiguous, const MatrixAddressingStrategy &astrategy, CoopSplit coop, int threads) {
+        bool maySplitK = (coop != CoopSplit::MN) || !astrategy.padded;
+        bool subByteK = kContiguous && T.isSubByte() && maySplitK && !isBlock2D(astrategy.accessType);
         return subByteK ? (8 / gcd(8, T.bits())) * std::max(1, threads) : 1;
     };
     int minUnrollKSLM = 1, minUnrollKSLMMasked = 1;
     if (slmA) {
-        int kAlignA = kSplitAlign(problem.Ta_ext, problem.A.layout == MatrixLayout::T, A, wg[LoopN]);
+        int kAlignA = kSplitAlign(problem.Ta_ext, problem.A.layout == MatrixLayout::T, A, coopA, wg[LoopN]);
         minUnrollKSLM = lcm(minUnrollKSLM, lcm(ka_load, kAlignA));
         minUnrollKSLMMasked = lcm(minUnrollKSLMMasked, lcm(lcm(ka_load, ka_load_masked), kAlignA));
     }
     if (slmB) {
-        int kAlignB = kSplitAlign(problem.Tb_ext, problem.B.layout == MatrixLayout::N, B, wg[LoopM]);
+        int kAlignB = kSplitAlign(problem.Tb_ext, problem.B.layout == MatrixLayout::N, B, coopB, wg[LoopM]);
         minUnrollKSLM = lcm(minUnrollKSLM, lcm(kb_load, kAlignB));
         minUnrollKSLMMasked = lcm(minUnrollKSLMMasked, lcm(lcm(kb_load, kb_load_masked), kAlignB));
     }
@@ -686,12 +698,18 @@ bool GEMMStrategy::minimize(HW hw, const GEMMProblem &problem)
         return better;
 
     // Reduce ka/b_load to absolute minimum if that failed.
-    if (ka_load > minOPCount) {
-        ka_load = minOPCount;
+    int minLoadA = minOPCount;
+    int minLoadB = minOPCount;
+    if (!slmA && problem.A.layout == MatrixLayout::T && problem.Ta_ext.isSubByte())
+        minLoadA = lcm(minLoadA, 8 / gcd(8, problem.Ta_ext.bits()));
+    if (!slmB && problem.B.layout == MatrixLayout::N && problem.Tb_ext.isSubByte())
+        minLoadB = lcm(minLoadB, 8 / gcd(8, problem.Tb_ext.bits()));
+    if (ka_load > minLoadA) {
+        ka_load = minLoadA;
         better = true;
     }
-    if (kb_load > minOPCount) {
-        kb_load = minOPCount;
+    if (kb_load > minLoadB) {
+        kb_load = minLoadB;
         better = true;
     }
 
