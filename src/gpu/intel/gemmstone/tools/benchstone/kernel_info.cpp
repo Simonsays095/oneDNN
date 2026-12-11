@@ -129,8 +129,8 @@ void processProblemInfo(Level3KernelInfo &info)
     info.scaleB = modifiers.bScale.enabled;
     info.precisionAO = precision(modifiers.aOffset);
     info.precisionBO = precision(modifiers.bOffset);
-    info.precisionAScale = precision(modifiers.aScale);
-    info.precisionBScale = precision(modifiers.bScale);
+    info.layoutAScale = gemmstone::layoutChar(modifiers.aScale.layout);
+    info.layoutBScale = gemmstone::layoutChar(modifiers.bScale.layout);
     if (modifiers.aOffset.grouped()) info.aqGroup = modifiers.aOffset.groupSize;
     if (modifiers.bOffset.grouped()) info.bqGroup = modifiers.bOffset.groupSize;
     if (modifiers.aScale.grouped()) info.aqGroup = modifiers.aScale.groupSize;
@@ -143,6 +143,23 @@ void processProblemInfo(Level3KernelInfo &info)
         ss >> info.precisionS;
     else
         info.precisionS = info.precisionCInt;
+
+    auto defaultScaleType = [](Type Tx_ext, Type Tother) -> Type {
+        if (Tx_ext == Type::nf4) return Type::f16;
+        if (Tx_ext.isFP() && Tx_ext.bits() <= 8) return Type::f8_e8m0;
+        if (Tother.isFP()) return Tother;
+        return Type::f16;
+    };
+    info.precisionAScale = (modifiers.aScale.T != Type::invalid)
+            ? gemmstone::precisionChar(modifiers.aScale.T)
+            : (modifiers.aScale.enabled
+                      ? gemmstone::precisionChar(defaultScaleType(info.typeA(), info.typeBInt()))
+                      : 'I');
+    info.precisionBScale = (modifiers.bScale.T != Type::invalid)
+            ? gemmstone::precisionChar(modifiers.bScale.T)
+            : (modifiers.bScale.enabled
+                      ? gemmstone::precisionChar(defaultScaleType(info.typeB(), info.typeAInt()))
+                      : 'I');
 
     inputLayout(ss, info.precisionA, info.layoutA, info.crosspackA, info.A_tileR, info.A_tileC, info.packSizeA, info.alignA);
     inputLayout(ss, info.precisionB, info.layoutB, info.crosspackB, info.B_tileR, info.B_tileC, info.packSizeB, info.alignB);

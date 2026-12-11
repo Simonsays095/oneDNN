@@ -89,7 +89,7 @@ Grouped scales use a very similar syntax:
 * `scalea[g<K>]`: Grouped scales for A. Multiplies A by an $m\times\frac kK$ scaling matrix, where each scale is applied to a 1xK chunk of A.
 * `scalea[g<M>x<K>]`: Grouped scales for A. Multiplies A by an $\frac mM\times\frac kK$ scaling matrix, where each scale is applied to an MxK chunk of A.
 * `scaleb[g<K>]`, `scaleb[g<K>x<N>]`: Grouped scales for B.
-* Data type overrides are allowed, e.g. `scaleb[g32,H]`.
+* Data type and 2D scale layout (`N` or `T`) overrides are allowed, e.g. `scaleb[g32,H]`, `scalea[g1x128,B,T]`, or `scalea[g32,,T]`.
 
 Multiple scale kinds can be combined, as with offsets: e.g. `scalea[g32]b[g128]`.
 

@@ -3111,11 +3111,15 @@ TestResult gemmDriver(DriverPhase phase, DriverRT &driver,
         // Prepare buffers for offsets/scales.
         if (info.aOffsetPtr())         prepBuffer(storage.AO_buffer, BUF_R, AO.data, 0, false, devFill.AO, info.typeAO());
         if (info.bOffsetPtr())         prepBuffer(storage.BO_buffer, BUF_R, BO.data, 0, false, devFill.BO, info.typeBO());
-        if (info.scaleA)               prepBuffer(storage.aScale_buffer, BUF_R, Ascale.data, 0, false, devFill.AScale, info.typeAs());
-        if (info.scaleB)               prepBuffer(storage.bScale_buffer, BUF_R, Bscale.data, 0, false, devFill.BScale, info.typeBs());
+        if (info.scaleA)               prepBuffer(storage.aScale_buffer, BUF_R, Ascale.data, 0, driver.ColdA, devFill.AScale, info.typeAs());
+        if (info.scaleB)               prepBuffer(storage.bScale_buffer, BUF_R, Bscale.data, 0, driver.ColdB, devFill.BScale, info.typeBs());
         if (info.needsSeparateASums()) rtCreateBuffer(driver, BUF_R, storage.Ag_buffer, Ag.data);
         if (info.needsSeparateBSums()) rtCreateBuffer(driver, BUF_R, storage.Bg_buffer, Bg.data);
+    } /* end persistent init phase */
 
+    // Kernel-specific scratch buffers are sized from the current kernel, so series tests
+    // must (re)create them even though the matrix buffers come from InitMultiple.
+    if (phase == DriverPhase::Init || phase == DriverPhase::InitMultiple) {
         int maxPersistentGroups = 0;
         if (PersistentGroupCountOverride)
             maxPersistentGroups = PersistentGroupCountOverride;
@@ -3181,6 +3185,8 @@ TestResult gemmDriver(DriverPhase phase, DriverRT &driver,
         storage.As_buffer.setFlushSize(driver.ColdA ? As_elems * Ta : 0);
         storage.Bs_buffer.setFlushSize(driver.ColdB ? Bs_elems * Tb : 0);
         storage.Cs_buffer.setFlushSize(driver.ColdC ? Cs_elems * Tc : 0);
+        if (info.scaleA) storage.aScale_buffer.setFlushSize(driver.ColdA ? Ascale.elements() * info.typeAs() : 0);
+        if (info.scaleB) storage.bScale_buffer.setFlushSize(driver.ColdB ? Bscale.elements() * info.typeBs() : 0);
     }
 
 #ifdef BENCHSTONE_TARGET_LEVEL_ZERO
@@ -3207,6 +3213,7 @@ TestResult gemmDriver(DriverPhase phase, DriverRT &driver,
         // Set default arguments.
         uint32_t flags = 0;
         int argOffsetCO = 0, argFlags = 0;
+        int argOffsetAq = 0, argOffsetBq = 0, argOffsetAScale = 0, argOffsetBScale = 0;
         int argGroupCountM = 0, argGroupCountN = 0;
         int argVD = 0, argUVDRecip = 0, argHilbertBail = 0;
         int argBSlice = 0, argBThresh = 0;
@@ -3270,10 +3277,14 @@ TestResult gemmDriver(DriverPhase phase, DriverRT &driver,
         if (info.scaleB)               rtSetArg(ctx, lastArg++, Bscale_buffer, "Bscale");
         if (info.needsSeparateASums()) rtSetArg(ctx, lastArg++, Ag_buffer, "Ag");
         if (info.needsSeparateBSums()) rtSetArg(ctx, lastArg++, Bg_buffer, "Bg");
-        if (info.scaleA || info.aOffset == 'g' || info.needsAGroupSums())
+        if (info.aOffset == 'g' || info.needsAGroupSums())
             rtSetArg(ctx, lastArg++, div_up(m, info.aqGroup[0]), "aqGroupCount");
-        if (info.scaleB || info.bOffset == 'g' || info.needsBGroupSums())
+        if (info.scaleA)
+            rtSetArg(ctx, lastArg++, int32_t(Ascale.ld), "ldaScale");
+        if (info.bOffset == 'g' || info.needsBGroupSums())
             rtSetArg(ctx, lastArg++, div_up(k, info.bqGroup[0]), "bqGroupCount");
+        if (info.scaleB)
+            rtSetArg(ctx, lastArg++, int32_t(Bscale.ld), "ldbScale");
         if (needCO) {
             if (info.cOffset || info.cBias) {
                 if (cOffType == 'C' || cOffType == 'M') flags |= FlagCOColumn;
@@ -3326,8 +3337,10 @@ TestResult gemmDriver(DriverPhase phase, DriverRT &driver,
             rtSetLocalArg(ctx, lastArg++, (wgZ == 1) ? info.slm
                                                         : std::max(info.slm, info.perKSLM * wgZ), "slm");
         }
-        if (info.scaleA || info.aOffsetPtr()) rtSetArg(ctx, lastArg++, uint64_t(0), "offsetAq");
-        if (info.scaleB || info.bOffsetPtr()) rtSetArg(ctx, lastArg++, uint64_t(0), "offsetBq");
+        if (info.aOffsetPtr() || info.needsSeparateASums()) argOffsetAq = lastArg++;
+        if (info.scaleA)                                    argOffsetAScale = lastArg++;
+        if (info.bOffsetPtr() || info.needsSeparateBSums()) argOffsetBq = lastArg++;
+        if (info.scaleB)                                    argOffsetBScale = lastArg++;
         if (info.tracking) {
             rtSetArg(ctx, lastArg++, trackingBuffer, "tracking");
             rtSetArg(ctx, lastArg++, uint16_t(trackingStride * sizeof(Timepoint)), "trackingStride");
@@ -3424,6 +3437,26 @@ TestResult gemmDriver(DriverPhase phase, DriverRT &driver,
                     rtSetArg(ctx, argn++, nkKernel, "k");
                     if (needCO)
                         rtSetArg(ctx, argOffsetCO, offsetCO, "offsetCO");
+                    if (argOffsetAq) {
+                        int64_t offAq = (info.aOffset == 'g' || info.needsAGroupSums())
+                                ? (i0 / std::max(info.aqGroup[0], 1) + (h0 / std::max(info.aqGroup[1], 1)) * int64_t(div_up(m, info.aqGroup[0])))
+                                : (info.aOffset == 'v' ? i0 : 0);
+                        rtSetArg(ctx, argOffsetAq, offAq, "offsetAq");
+                    }
+                    if (argOffsetAScale) {
+                        int64_t offAs = Ascale.offset(i0 / std::max(info.aqGroup[0], 1), h0 / std::max(info.aqGroup[1], 1));
+                        rtSetArg(ctx, argOffsetAScale, offAs, "offsetAScale");
+                    }
+                    if (argOffsetBq) {
+                        int64_t offBq = (info.bOffset == 'g' || info.needsBGroupSums())
+                                ? (h0 / std::max(info.bqGroup[0], 1) + (j0 / std::max(info.bqGroup[1], 1)) * int64_t(div_up(k, info.bqGroup[0])))
+                                : (info.bOffset == 'v' ? j0 : 0);
+                        rtSetArg(ctx, argOffsetBq, offBq, "offsetBq");
+                    }
+                    if (argOffsetBScale) {
+                        int64_t offBs = Bscale.offset(h0 / std::max(info.bqGroup[0], 1), j0 / std::max(info.bqGroup[1], 1));
+                        rtSetArg(ctx, argOffsetBScale, offBs, "offsetBScale");
+                    }
                     rtSetArg(ctx, argFlags, this_flags, "flags");
 
                     size_t threadWS[3] = {size_t(info.subgroupSize), 1, 1};
@@ -4232,12 +4265,14 @@ TestResult testL3(DriverRT &driver, KernelInfo &kinfo, TestMode mode,
     if (info.scaleA) {
         auto mm = div_up(m, info.aqGroup[0]);
         auto kk = div_up(k, info.aqGroup[1]);
-        A_scale = Matrix(info.typeAs(), false, mm, kk, mm, doAlloc);
+        bool transAs = (info.layoutAScale == 'T');
+        A_scale = Matrix(info.typeAs(), transAs, mm, kk, transAs ? kk : mm, doAlloc);
     }
     if (info.scaleB) {
         auto kk = div_up(k, info.bqGroup[0]);
         auto nn = div_up(n, info.bqGroup[1]);
-        B_scale = Matrix(info.typeBs(), false, kk, nn, kk, doAlloc);
+        bool transBs = (info.layoutBScale == 'T');
+        B_scale = Matrix(info.typeBs(), transBs, kk, nn, transBs ? nn : kk, doAlloc);
     }
 
     int Ag_groupK = 0, Bg_groupK = 0;

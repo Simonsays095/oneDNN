@@ -263,6 +263,7 @@ std::filesystem::path defaultOutputPath(const std::string &stem)
                  "  kernel to search for. They follow the usual gemmstone syntax, e.g.:\n"
                  "       gemm SSS NTN\n"
                  "       offseta[g32] gemm [FO]OS T@8N@8N\n"
+                 "       scalea[g1x128,B,T] gemm [FB]B[SB] T@16N@16N\n"
                  "\n"
                  "Multiderby requires knowledge of the GPU's main memory bandwidth, which can be specified\n"
                  "  with the MEMORY_BW=<GB/s> environment variable.\n"

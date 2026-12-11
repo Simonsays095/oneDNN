@@ -97,6 +97,18 @@ int main() {
     EXPECT(parsed.parse("scalea[g1x128,B,T]"));
     EXPECT(parsed.aScale.grouped() && parsed.aScale.T == gemmstone::Type::bf16
             && parsed.aScale.layout == gemmstone::MatrixLayout::T);
+    {
+        utils::KernelModifiers transOnly("scaleb[g32,,T]");
+        EXPECT(transOnly.bScale.grouped()
+                && transOnly.bScale.T == gemmstone::Type::invalid
+                && transOnly.bScale.layout == gemmstone::MatrixLayout::T);
+        auto transInfo = problemInfo(
+                "scalea[g1x128,B,T] scaleb[g32,,T] gemm [FB][OB][SB] NNN 1 0")
+                                 .l3.at(0);
+        EXPECT(transInfo.layoutAScale == 'T' && transInfo.layoutBScale == 'T');
+        EXPECT(transInfo.precisionAScale == 'B'
+                && transInfo.precisionBScale == 'B');
+    }
     EXPECT(parsed.parse("scalea[p]"));
     EXPECT(parsed.parse("offsetb[g64,O]a[v,H]c[p,S]"));
     EXPECT(parsed.aOffset.enabled && parsed.aOffset.ptrDims == 1);
@@ -131,7 +143,8 @@ int main() {
     for (const auto *word : {"scale", "offset", "scalez[g32]", "scalec[g32]",
                  "offsetd", "scalea[", "scalea[]", "offseta[g]", "scalea[g0]",
                  "scalea[g-1]", "scalea[g99999999999999999999]", "scalea[g32x]",
-                 "scalea[g32,S", "scalea[g32,]", "scalea[g32,?]",
+                 "scalea[g32,S", "scalea[g32,]", "scalea[g32,,]",
+                 "scalea[g32,B,X]", "scalea[p,B,T]", "scalea[g32,?]",
                  "scalea[g32,Sx]", "scalea[g32]b[bad]", "offseta[g0]",
                  "offseta[p,?]", "offseta[g32]b[bad]", "rcz"}) {
         bool rejected = false;

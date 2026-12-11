@@ -24,6 +24,7 @@
 #include "gemmstone/type.hpp"
 #include "tools/benchstone/benchstone.hpp"
 #include "tools/benchstone/kernel_info.hpp"
+#include "tools/kernel_modifiers.hpp"
 
 #include <cstdio>
 #include <deque>
@@ -116,8 +117,9 @@ protected:
 
     std::string kernelType, precisions, layouts;
     std::string strategyExtras;
+    utils::KernelModifiers modifiers;
 
-    gemmstone::Type Ta, Tb, Tc, Ta_ext, Tb_ext, Tc_ext;
+    gemmstone::Type Ta, Tb, Tc, Ta_ext, Tb_ext, Tc_ext, Ta_scale, Tb_scale;
     gemmstone::MatrixAddressing A, B, C;
 
     bool dp4aOK, dpasOK;

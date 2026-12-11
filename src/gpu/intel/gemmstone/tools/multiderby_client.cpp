@@ -77,10 +77,11 @@ MultiderbyClient::MultiderbyClient(const std::string &stem, const MultiderbyOpti
     std::stringstream ss(stem);
     std::string s;
 
+    modifiers = utils::KernelModifiers();
     kernelType.clear();
     ss >> s >> std::ws;
     kernelType = s;
-    while (utils::kernelModifier(s) != utils::KernelModifier::None) {
+    while (modifiers.parse(s)) {
         if (!(ss >> s)) fail("Missing kernel type");
         ss >> std::ws;
         kernelType += ' ' + s;
@@ -109,6 +110,17 @@ MultiderbyClient::MultiderbyClient(const std::string &stem, const MultiderbyOpti
         strategyExtras += ' ';
         strategyExtras += s;
     }
+
+    auto defaultScaleType = [](Type Tx_ext, Type Tother) -> Type {
+        if (Tx_ext == Type::nf4) return Type::f16;
+        if (Tx_ext.isFP() && Tx_ext.bits() <= 8) return Type::f8_e8m0;
+        if (Tother.isFP()) return Tother;
+        return Type::f16;
+    };
+    if (modifiers.aScale.grouped())
+        Ta_scale = (modifiers.aScale.T != Type::invalid) ? modifiers.aScale.T : defaultScaleType(Ta_ext, Tb);
+    if (modifiers.bScale.grouped())
+        Tb_scale = (modifiers.bScale.T != Type::invalid) ? modifiers.bScale.T : defaultScaleType(Tb_ext, Ta);
 
     cRepack = Ta.isInteger() && Tb.isInteger() && Tc.isFP();
 
@@ -392,6 +404,12 @@ float MultiderbyClient::memRoofline(const PV &pv) const
 {
     float memBytes = float(pv.m) * (pv.k * Ta_ext)
                    + float(pv.n) * (pv.k * Tb_ext);
+    if (modifiers.aScale.grouped())
+        memBytes += float(div_up<uint32_t>(pv.m, modifiers.aScale.groupSize[0]))
+                  * float(div_up<uint32_t>(pv.k, modifiers.aScale.groupSize[1]) * Ta_scale);
+    if (modifiers.bScale.grouped())
+        memBytes += float(div_up<uint32_t>(pv.k, modifiers.bScale.groupSize[0]))
+                  * float(div_up<uint32_t>(pv.n, modifiers.bScale.groupSize[1]) * Tb_scale);
     if (options.includeCBandwidth)
         memBytes += float(pv.m) * (pv.n * Tc_ext);
 
@@ -657,6 +675,22 @@ bool MultiderbyClient::legalize(SV &sv, const PV &pv)
 
     sv.kaPF = baseKLoadUnscale(sv, align_up(baseKLoadScale(sv, sv.kaPF), kaAlignCoop));
     sv.kbPF = baseKLoadUnscale(sv, align_up(baseKLoadScale(sv, sv.kbPF), kbAlignCoop));
+
+    // 2D scale group legalization.
+    if (modifiers.aScale.grouped()) {
+        int gm = modifiers.aScale.groupSize[0], gk = modifiers.aScale.groupSize[1];
+        if (gm > 1 && (gm % unrollM && unrollM % gm)) return false;
+        if (!GEMMStrategy::groupKCompatible(gk, sv.copyA ? unrollKSLM : kaLoad)) return false;
+        if (sv.pfaux && sv.pfADistScaled > 0)
+            sv.kaPF = baseKLoadUnscale(sv, align_up(baseKLoadScale(sv, sv.kaPF), gk));
+    }
+    if (modifiers.bScale.grouped()) {
+        int gk = modifiers.bScale.groupSize[0], gn = modifiers.bScale.groupSize[1];
+        if (gn > 1 && (gn % unrollN && unrollN % gn)) return false;
+        if (!GEMMStrategy::groupKCompatible(gk, sv.copyB ? unrollKSLM : kbLoad)) return false;
+        if (sv.pfaux && sv.pfBDistScaled > 0)
+            sv.kbPF = baseKLoadUnscale(sv, align_up(baseKLoadScale(sv, sv.kbPF), gk));
+    }
 
     // Named barrier legalization.
     if (sv.nb) {
@@ -1015,7 +1049,7 @@ std::string MultiderbyClient::svToString(const SV &sv, bool final)
     if (sv.ql)
         spec += " ql";
 
-    if (sv.pfaux)
+    if (sv.pfaux && (prefetchA || prefetchB))
         spec += " pfaux";
 
     if (sv.nb) {
@@ -1233,15 +1267,15 @@ SV MultiderbyClient::stringToSV(const std::string &strategy)
     sv.pfBDistScaled = int16_t(sv.pfBDistScaled * Tb);
 
     std::string slmArg = "";
-    if (auto arg = hasArg("ca", true); !arg.empty()) {
+    if (auto arg = hasArg("cab", true); !arg.empty()) {
+        slmArg = arg;
+        sv.copyA = sv.copyB = true;
+    } else if (auto arg = hasArg("ca", true); !arg.empty()) {
         slmArg = arg;
         sv.copyA = true;
     } else if (auto arg = hasArg("cb", true); !arg.empty()) {
         slmArg = arg;
         sv.copyB = true;
-    } else if (auto arg = hasArg("cab", true); !arg.empty()) {
-        slmArg = arg;
-        sv.copyA = sv.copyB = true;
     }
 
     if (!slmArg.empty()) {
@@ -1267,7 +1301,7 @@ SV MultiderbyClient::stringToSV(const std::string &strategy)
 
     sv.ql = has("ql");
     sv.nb = has("nb");
-    sv.pfaux = has("pfaux");
+    sv.pfaux = (minLegal.pfaux == maxLegal.pfaux) ? minLegal.pfaux : int16_t(has("pfaux"));
 
     sv.barrierMode = SV::SBNone;
     if (auto arg = hasArg("sb", true); !arg.empty())

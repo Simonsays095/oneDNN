@@ -695,10 +695,14 @@ void generateLevel3Kernel(BLASInterface *generator, Level3KernelArgs &args, cons
         interface.newArgument("ag_ptr", ExternalArgumentType::GlobalPtr, agAccess);
     if (problem.needsSeparateBSums())
         interface.newArgument("bg_ptr", ExternalArgumentType::GlobalPtr, bgAccess);
-    if (problem.aOffset2D() || problem.aScale2D() || problem.needsAGroupSums())
+    if (problem.aOffset2D() || problem.needsAGroupSums())
         interface.newArgument("ldaq", DataType::d);
-    if (problem.bOffset2D() || problem.bScale2D() || problem.needsBGroupSums())
+    if (problem.aScale2D())
+        interface.newArgument("lda_scale", DataType::d);
+    if (problem.bOffset2D() || problem.needsBGroupSums())
         interface.newArgument("ldbq", DataType::d);
+    if (problem.bScale2D())
+        interface.newArgument("ldb_scale", DataType::d);
     if (problem.usesCOPtr()) {
         interface.newArgument("co_ptr", ExternalArgumentType::GlobalPtr, coAccess);
         interface.newArgument("offset_CO", DataType::q);
@@ -752,10 +756,14 @@ void generateLevel3Kernel(BLASInterface *generator, Level3KernelArgs &args, cons
         interface.newArgument("group_count", DataType::ud);
     if (strategy0.variableSLM())
         interface.newArgument("local_mem", ExternalArgumentType::LocalPtr);
-    if (problem.aoPtrDims >= 1 || problem.aScale2D())
+    if (problem.aoPtrDims >= 1 || problem.needsSeparateASums())
         interface.newArgument("offset_Aq", DataType::q);
-    if (problem.boPtrDims >= 1 || problem.bScale2D())
+    if (problem.aScale2D())
+        interface.newArgument("offset_A_scale", DataType::q);
+    if (problem.boPtrDims >= 1 || problem.needsSeparateBSums())
         interface.newArgument("offset_Bq", DataType::q);
+    if (problem.bScale2D())
+        interface.newArgument("offset_B_scale", DataType::q);
     if (strategy0.tracking.enabled) {
         interface.newArgument("tracking", ExternalArgumentType::GlobalPtr, GlobalAccessType::Surface);
         interface.newArgument("tracking_stride", DataType::uw);

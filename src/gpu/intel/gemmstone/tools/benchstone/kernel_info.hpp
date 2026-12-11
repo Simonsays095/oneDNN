@@ -42,6 +42,7 @@ struct Level3ProblemInfo
     char precisionAInt, precisionBInt, precisionCInt;
     char precisionAO, precisionBO;
     char precisionAScale, precisionBScale;
+    char layoutAScale = 'N', layoutBScale = 'N';
     int A_components, B_components;
     char layoutA, layoutB, layoutC;
     int packSizeA, packSizeB, packSizeC;

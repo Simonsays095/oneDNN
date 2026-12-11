@@ -119,8 +119,10 @@ struct KernelModifiers {
                         if (*cp == ',') {
                             ++cp;
                             if (!*cp) throw invalid();
-                            cp = gemmstone::parsePrecision(cp, value.T);
-                            if (value.T == gemmstone::Type::invalid) throw invalid();
+                            if (*cp != ',') {
+                                cp = gemmstone::parsePrecision(cp, value.T);
+                                if (value.T == gemmstone::Type::invalid) throw invalid();
+                            }
                             if (value.ptrDims == 2 && *cp == ',') {
                                 ++cp;
                                 if (*cp != 'N' && *cp != 'T') throw invalid();
