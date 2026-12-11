@@ -447,11 +447,16 @@ void GEMMProblem::autoTypeConversions(bool systolicAvailable)
     // to f16 may overflow/underflow. Use bf16 instead (lossless for f8/f4).
     // TODO: f4 -> bf16 dequantization with 2D scales gives wrong results for
     // unaligned B (MFDNN-15984).
+    int minBAlign = 16;
+    if (hw == HW::XeHPC)
+        minBAlign = (B.layout == MatrixLayout::T) ? 4 : 8;
+    else if (hw >= HW::Xe3p)
+        minBAlign = 4;
     bool e8m0Scales = (aScale2D() && Ta_scale == Type::f8_e8m0)
                    || (bScale2D() && Tb_scale == Type::f8_e8m0);
     bool f4 = Ta_ext.isF4() || Tb_ext.isF4();
     bool lowPrecision = (Ta_ext.isF8() || Ta_ext.isF4()) && (Tb_ext.isF8() || Tb_ext.isF4())
-                     && (!f4 || B.alignment % 16 == 0);
+                     && (!f4 || B.alignment % minBAlign == 0);
     if (e8m0Scales && lowPrecision && Ta == Type::f16 && Tb == Type::f16 && Tc == Type::f32)
         Ta = Tb = Type::bf16;
 
