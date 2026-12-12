@@ -2324,11 +2324,15 @@ RegisterLayout RegisterLayout::trySlice(vector<RegisterRange> *subaddrs, vector<
 
     // Array elements of a 2D block message are returned back to back. A shorter slice shrinks each
     //  element, so reassign offsets.
-    if (shrunk && column && astrategy.accessType == AccessType::Block2DVNNI)
+    bool seenLoad = false;
+    for (auto &block: sublayout.list)
+        seenLoad |= block.isLoadBlock();
+
+    if (shrunk && seenLoad && column && astrategy.accessType == AccessType::Block2DVNNI)
         sublayout.finalize();
     else if (shrunk && isBlock2D(astrategy.accessType)) {
         // Other 2D block slices don't repack; reject rather than keep stale follower offsets.
-        bool seenLoad = false;
+        seenLoad = false;
         for (auto &block: sublayout.list) {
             if (block.isLoadBlock()) seenLoad = true;
             else if (seenLoad) return RegisterLayout();
